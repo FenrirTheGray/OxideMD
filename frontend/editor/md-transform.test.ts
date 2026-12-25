@@ -188,6 +188,29 @@ test('unwrapChunks: even star runs are bold, not italic', () => {
 
 test('unwrapChunks: edges belonging to different spans are refused', () => {
   assert.equal(unwrapChunks('<u>a</u> x <u>b</u>', '<u>', '</u>'), null);
+  // Twin delimiters: `*a* and *b*` has star edges but holds two spans —
+  // stripping the edges would corrupt both (`a* and *b`). Same for `**`, `_`,
+  // `~~`, nested twin spans, and across blank-line chunks (the multi-chunk
+  // path the editor's syntax check can't cover).
+  assert.equal(unwrapChunks('*a* and *b*', '*'), null);
+  assert.equal(unwrapChunks('**a** and **b**', '**'), null);
+  assert.equal(unwrapChunks('_a_ and _b_', '_'), null);
+  assert.equal(unwrapChunks('~~a~~ and ~~b~~', '~~'), null);
+  assert.equal(unwrapChunks('*a* and *b*\n\n*c*', '*'), null);
+  assert.equal(unwrapChunks('***a*** and ***b***', '*'), null);
+  assert.equal(unwrapChunks('***a*** and ***b***', '**'), null);
+  assert.equal(unwrapChunks('****a**** and ****b****', '**'), null);
+  assert.equal(unwrapChunks('***a* and *b***', '*'), null);
+  // Single spans with legitimate nested or literal delimiters still unwrap.
+  assert.equal(unwrapChunks('***text***', '*'), '**text**');
+  assert.equal(unwrapChunks('***text***', '**'), '*text*');
+  assert.equal(unwrapChunks('*a **b** c*', '*'), 'a **b** c');
+  assert.equal(unwrapChunks('*a **b***', '*'), 'a **b**');
+  assert.equal(unwrapChunks('***a** b*', '*'), '**a** b');
+  assert.equal(unwrapChunks('**a *b* c**', '**'), 'a *b* c');
+  assert.equal(unwrapChunks('*2 * 3*', '*'), '2 * 3');
+  assert.equal(unwrapChunks('*a\\*b*', '*'), 'a\\*b');
+  assert.equal(unwrapChunks('_foo_bar_', '_'), 'foo_bar');
 });
 
 test('buildHrInsert: no separator at the start of the document', () => {

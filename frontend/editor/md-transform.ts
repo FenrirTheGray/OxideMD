@@ -63,14 +63,95 @@ export function wrapChunks(text: string, open: string, close: string = open): st
   }).join('');
 }
 
+// True when `inner` (the slice inside an outer twin-delimiter pair
+// `open`…`open`) contains a right-flanking run that closes the outer span
+// early — meaning the outer edges belong to two different spans (`*a* and
+// *b*`, `***a*** and ***b***`, `**a** and **b**`, `~~a~~ and ~~b~~`).
+// Tracks nested inner spans so legitimate nesting (`***text***`,
+// `*a **b** c*`, `**a *b* c**`, `*2 * 3*`, `_foo_bar_`, `*a\*b*`) passes.
+function hasUnmatchedTwinClose(inner: string, open: string): boolean {
+  if (!inner.includes(open)) return false;
+  if (!/^(.)\1*$/.test(open)) return true;
+
+  const ch = open[0];
+  const m = open.length;
+  const isWord = (c: string | undefined) => !!c && /[\p{L}\p{N}]/u.test(c);
+  const isWs = (c: string | undefined) => !c || /\s/.test(c);
+
+  // For single `*`, `**` (even) is bold and `*` (odd) is italic, so track
+  // both depths separately (`***a* and *b***` closes the outer italic at `a*`
+  // even though a bold opener was active). Other twin delimiters (`**`, `_`,
+  // `~~`) track a single nesting depth in units of `open.length`.
+  let openEven = 0;
+  let openOdd = 0;
+  let depth = 0;
+
+  let i = 0;
+  while (i < inner.length) {
+    if (inner[i] !== ch) { i++; continue; }
+    let bs = 0;
+    for (let k = i - 1; k >= 0 && inner[k] === '\\'; k--) bs++;
+    if (bs % 2 === 1) { i++; continue; }
+
+    let j = i;
+    while (j < inner.length && inner[j] === ch) j++;
+    let run = j - i;
+    const before = inner[i - 1];
+    const after = inner[j];
+    i = j;
+
+    let leftFlanking = !isWs(after);
+    let rightFlanking = !isWs(before);
+    // CommonMark forbids intraword `_` emphasis (`_foo_bar_` is one span).
+    if (ch === '_' && isWord(before) && isWord(after)) {
+      leftFlanking = false;
+      rightFlanking = false;
+    }
+    if (!leftFlanking && !rightFlanking) continue;
+
+    if (open === '*') {
+      if (rightFlanking) {
+        const closeBold = Math.min(openEven, Math.floor(run / 2));
+        openEven -= closeBold;
+        run -= closeBold * 2;
+        const closeItalic = Math.min(openOdd, run);
+        openOdd -= closeItalic;
+        run -= closeItalic;
+        if (run > 0) {
+          if (!leftFlanking || run % 2 === 1) return true;
+          // Intraword even run (e.g. `*foo**bar**baz*`) opens bold.
+          openEven += run / 2;
+        }
+      } else {
+        openEven += Math.floor(run / 2);
+        openOdd += run % 2;
+      }
+    } else {
+      const units = Math.floor(run / m);
+      if (units === 0) continue;
+      if (rightFlanking) {
+        const closed = Math.min(depth, units);
+        depth -= closed;
+        if (units - closed > 0) return true;
+      } else {
+        depth += units;
+      }
+    }
+  }
+  return false;
+}
+
 // Inverse of wrapChunks: strip open/close from every chunk's core. Returns
 // null when any content chunk isn't wrapped — the caller wraps instead.
-// Two edge-lookalike guards:
+// Three edge-lookalike guards:
 //  • single `*`: a core whose star run is even is bold (`**text**`), not
 //    italic — stripping one star would corrupt the bold marker;
-//  • asymmetric delimiters: `<u>a</u> x <u>b</u>` has matching edges but
-//    they belong to two different spans (a closer precedes any opener in
-//    the inner text).
+//  • twin delimiters (`*`, `**`, `_`, `~~`): an unmatched closing run inside
+//    the inner text means the chunk holds a second span (`*a* and *b*`,
+//    `***a*** and ***b***`) — unwrapping the edges would corrupt both;
+//  • asymmetric delimiters: `<u>a</u> x <u>b</u>` has matching edges but a
+//    closer precedes any opener in the inner text — the edges belong to
+//    two different spans.
 export function unwrapChunks(text: string, open: string, close: string = open): string | null {
   let sawContent = false;
   const parts = text.split(CHUNK_SPLIT).map((seg, i) => {
@@ -85,7 +166,9 @@ export function unwrapChunks(text: string, open: string, close: string = open): 
         && (/^\*+/.exec(core)![0].length % 2 === 0
           || /\*+$/.exec(core)![0].length % 2 === 0)) return null;
     const inner = core.slice(open.length, core.length - close.length);
-    if (open !== close) {
+    if (open === close) {
+      if (hasUnmatchedTwinClose(inner, open)) return null;
+    } else {
       const iClose = inner.indexOf(close);
       const iOpen = inner.indexOf(open);
       if (iClose !== -1 && (iOpen === -1 || iClose < iOpen)) return null;

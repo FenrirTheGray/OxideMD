@@ -29,7 +29,17 @@ export function splitTableCells(rowBody) {
 
 export function parseTableRow(line) {
   let body = line.trim();
-  body = body.replace(/^\|/, '').replace(/\|$/, '');
+  body = body.replace(/^\|/, '');
+  // Strip the closing pipe only when it is un-escaped: a row ending in
+  // `\|` has a literal pipe in its last cell, not a delimiter — stripping
+  // it would silently destroy the escape. An even number of preceding
+  // backslashes means the pipe itself is a delimiter (`\\` is an escaped
+  // backslash, so `\\|` still gets stripped).
+  if (body.endsWith('|')) {
+    let backslashes = 0;
+    for (let i = body.length - 2; i >= 0 && body[i] === '\\'; i--) backslashes++;
+    if (backslashes % 2 === 0) body = body.slice(0, -1);
+  }
   return splitTableCells(body).map(c => c.trim());
 }
 
@@ -264,5 +274,10 @@ export function formatMarkdownBuffer(text) {
     if (/\S {2,}$/.test(line)) return line.replace(/ +$/, '  ');
     return line.replace(/[ \t]+$/, '');
   }).join('\n');
+  // An empty (or whitespace-only) document stays empty: `/\n*$/` also
+  // matches the empty string at position 0, so without this guard an empty
+  // buffer "formats" to "\n" — which the editor then counts as a change,
+  // flipping a brand-new empty tab dirty on Format / format-on-save.
+  if (out.trim() === '') return '';
   return out.replace(/\n*$/, '\n');
 }

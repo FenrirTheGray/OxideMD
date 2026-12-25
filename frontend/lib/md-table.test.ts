@@ -17,6 +17,10 @@ test('splitTableCells: respects escaped pipes', () => {
 test('parseTableRow: strips outer pipes and trims', () => {
   assert.deepEqual(parseTableRow('| a | b |'), ['a', 'b']);
   assert.deepEqual(parseTableRow('a | b'), ['a', 'b']);
+  // Escaped trailing pipe is literal cell content, not a closing delimiter;
+  // an escaped backslash before a trailing pipe (`\\|`) is still a delimiter.
+  assert.deepEqual(parseTableRow('| a | b\\|'), ['a', 'b\\|']);
+  assert.deepEqual(parseTableRow('| a | b\\\\|'), ['a', 'b\\\\']);
 });
 
 test('isTableSeparator: recognizes separator rows only', () => {
@@ -147,4 +151,7 @@ test('formatMarkdownBuffer: preserves the two-space hard break', () => {
 test('formatMarkdownBuffer: ensures exactly one trailing newline', () => {
   assert.equal(formatMarkdownBuffer('no newline'), 'no newline\n');
   assert.equal(formatMarkdownBuffer('many\n\n\n'), 'many\n');
+  // Empty / whitespace-only buffers stay empty rather than gaining a newline.
+  assert.equal(formatMarkdownBuffer(''), '');
+  assert.equal(formatMarkdownBuffer('   \n\t\n  '), '');
 });

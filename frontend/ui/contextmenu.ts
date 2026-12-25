@@ -54,9 +54,18 @@ function closeMenu() {
 }
 
 function showMenu(items, clientX, clientY) {
-  menuOpener = document.activeElement;
   if (!items || items.length === 0) return;
+  // Capture the focus target only when focus is OUTSIDE the currently-open
+  // menu. Re-triggering from inside it (e.g. keyboard) would otherwise park
+  // `menuOpener` on the dying menu's own item: closeMenu() then finds that
+  // element disconnected and focus falls to <body> instead of returning to
+  // the editor/row the menu was really opened on. Capture into a local first
+  // because closeMenu() clears `menuOpener` after closing the old menu.
+  const opener = (menuEl && menuEl.contains(document.activeElement))
+    ? menuOpener
+    : document.activeElement;
   closeMenu();
+  menuOpener = opener;
 
   const el = document.createElement('div');
   el.className = 'ctx-menu';
