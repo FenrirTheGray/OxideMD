@@ -43,12 +43,25 @@ export function isDirty(tab) {
 // the tab's raw buffer back to disk content. (Lives here, not in the
 // lazily-loaded editor.ts, because the folder watcher consults it in
 // read mode too.)
+//
+// Per-path timestamps, not one shared last-save slot: with a single slot,
+// saving file B immediately after A made A's own watcher echo look like a
+// foreign change (path mismatch) — reloading a clean editing tab A for
+// nothing and dropping its CM state/undo history.
 const SAVE_SUPPRESS_MS = 1500;
+const saveTimestamps = new Map();
+export function noteSave(path) {
+  if (path) saveTimestamps.set(path, Date.now());
+}
 export function saveRecentlyFor(path) {
-  return !!path
-    && state.lastSaveAt
-    && (Date.now() - state.lastSaveAt) < SAVE_SUPPRESS_MS
-    && state.lastSavedPath === path;
+  if (!path) return false;
+  const at = saveTimestamps.get(path);
+  if (at === undefined) return false;
+  if (Date.now() - at >= SAVE_SUPPRESS_MS) {
+    saveTimestamps.delete(path);
+    return false;
+  }
+  return true;
 }
 
 // layout.css shows one pane at a time at this width; 'split' is editor-only.

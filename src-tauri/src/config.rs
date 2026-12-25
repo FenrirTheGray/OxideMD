@@ -244,21 +244,29 @@ fn load_legacy_config() -> Config {
 }
 
 pub fn save_config(config: &Config) -> Result<(), String> {
+    use std::io::Write;
     let path = config_path().ok_or("Could not determine config path")?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
+    let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let content = serde_json::to_string_pretty(config).map_err(|e| e.to_string())?;
-    // Write to a sibling temp file then rename over the target, so a crash
-    // mid-write can't truncate the existing config into a half-written,
-    // unparseable state. `fs::rename` replaces an existing file atomically
-    // on every platform we ship (POSIX rename; Windows MoveFileEx with
-    // replace semantics) as long as both paths share a directory — they do.
-    let mut tmp = path.clone().into_os_string();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    fs::write(&tmp, content).map_err(|e| e.to_string())?;
-    fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    // Write to a uniquely-named sibling temp file then rename over the
+    // target, so a crash mid-write can't truncate the existing config into
+    // a half-written, unparseable state. `fs::rename` replaces an existing
+    // file atomically on every platform we ship (POSIX rename; Windows
+    // MoveFileEx with replace semantics) as long as both paths share a
+    // directory — they do.
+    //
+    // The temp name must be unique per call: `save_config` is reachable
+    // concurrently (recently-opened updates on every file open, settings
+    // saves, the legacy-TOML migration), and a fixed name lets two writers
+    // interleave into one corrupt mix. `NamedTempFile` guarantees uniqueness
+    // and removes the temp if anything here fails.
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    tmp.write_all(content.as_bytes())
+        .map_err(|e| e.to_string())?;
+    tmp.as_file().sync_all().map_err(|e| e.to_string())?;
+    tmp.persist(&path).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[cfg(test)]

@@ -56,17 +56,26 @@ async function flushFsChanges() {
       } else {
         try {
           const result = await invoke('open_file', { path: p });
-          tab.html = result.html;
-          tab.title = result.title;
-          tab.raw = result.raw ?? '';
-          tab.savedRaw = tab.raw;
-          tab.editorState = undefined; // external change — drop stale CM state
-          // Repaint everything derived from the content (outline, counts,
-          // search, title), keeping the reader where they were. Skipped if
-          // the user entered edit mode during the await: leave their editor be.
-          if (tab.id === state.activeTabId && !tab.editing) {
-            tab.scrollTop = contentScroll.scrollTop;
-            applyActiveTab();
+          // The round-trip takes time: the user may have entered edit mode,
+          // started typing, saved, or closed the tab while the file was
+          // being read. Re-check before applying — a stale read must not
+          // clobber a live buffer.
+          if (tabs.includes(tab) && !tab.editing && !isDirty(tab) && !saveRecentlyFor(p)) {
+            tab.html = result.html;
+            tab.title = result.title;
+            tab.raw = result.raw ?? '';
+            tab.savedRaw = tab.raw;
+            // Baseline for the save-time overwrite guard: the hash of
+            // exactly the bytes this result reflects.
+            if (result.sha256) tab.diskHash = result.sha256;
+            tab.editorState = undefined; // external change — drop stale CM state
+            // Repaint everything derived from the content (outline, counts,
+            // search, title), keeping the reader where they were. Skipped if
+            // the user entered edit mode during the await: leave their editor be.
+            if (tab.id === state.activeTabId && !tab.editing) {
+              tab.scrollTop = contentScroll.scrollTop;
+              applyActiveTab();
+            }
           }
         } catch { /* file vanished; leave tab as-is */ }
       }

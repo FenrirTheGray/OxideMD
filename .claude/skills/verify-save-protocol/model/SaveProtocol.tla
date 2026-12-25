@@ -20,7 +20,10 @@ CONSTANTS
     \* What the user and the outside world may do. The baseline turns all of
     \* these off; each recorded finding turns exactly one on.
     Reopen,        \* the user opens the file that is already open
-    OtherTabs,     \* the user opens or closes another tab or folder
+    OtherTabs,     \* unused: the watcher now survives saves and renames by
+                   \* itself (the parent directory is watched too), so no
+                   \* re-arm action exists. The constant stays for the rows
+                   \* that were recorded against the old model.
     FolderOpen,    \* the file's folder is open in the sidebar
     ExtRename,     \* another program may save by renaming a new file over it
     ExtRestore,    \* another program may put back the content the file was opened with
@@ -31,7 +34,8 @@ CONSTANTS
     \* to show that the rule it protects then breaks.
     GuardHash,     \* saveActiveFile compares the live hash with tab.diskHash
     GuardDirty,    \* flushFsChanges skips a tab with unsaved edits
-    GuardReload    \* reloadFile refuses a tab with unsaved edits
+    GuardReload    \* reloadFile refuses a dirty tab, both before the read
+                   \* goes out and again when the result lands
 
 VARIABLES
     disk,          \* the file's content on disk
@@ -39,8 +43,9 @@ VARIABLES
     saved,         \* tab.savedRaw: what the tab believes is on disk
     view,          \* the CodeMirror document while editing, else None
     editing,       \* tab.editing
-    diskHash,      \* tab.diskHash, or None before the first hash arrives
-    hashQ,         \* file_sha256 calls in flight: None until read, then the content
+    diskHash,      \* tab.diskHash: the hash of the content the tab believes
+                   \* is on disk. open_file / save_file now return it with
+                   \* their result, so it is never missing after open.
     watching,      \* the OS watch on this file is alive
     fsEvent,       \* an fs-changed event is waiting in the 200 ms debounce
     suppress,      \* saveRecentlyFor(path): within 1.5 s of our own save
@@ -55,7 +60,7 @@ VARIABLES
     lostExt,       \* a save replaced disk content the tab did not hold as saved, unasked
     falseAlarm     \* the overwrite warning appeared with nothing to overwrite
 
-vars == <<disk, raw, saved, view, editing, diskHash, hashQ, watching, fsEvent,
+vars == <<disk, raw, saved, view, editing, diskHash, watching, fsEvent,
           suppress, reloadQ, sv, svLive, svContent, svConfirmed, nEdits, nExt,
           work, lostExt, falseAlarm>>
 
@@ -68,9 +73,9 @@ RemoveAt(s, i) == SubSeq(s, 1, i - 1) \o SubSeq(s, i + 1, Len(s))
 
 Dirty == raw # saved               \* isDirty(tab), core/tab-state.ts
 
-\* Nothing is in flight: no hash request, no reload, and no save past its
-\* first step. Each of those lasts milliseconds.
-Settled == hashQ = <<>> /\ reloadQ = <<>> /\ sv \in {"idle", "prompt"}
+\* Nothing is in flight: no reload, and no save past its first step. Each of
+\* those lasts milliseconds.
+Settled == reloadQ = <<>> /\ sv \in {"idle", "prompt"}
 
 \* The confirm dialog is modal. With RaceUser off, the user acts only when
 \* nothing is in flight; with it on, at any moment.
@@ -83,8 +88,10 @@ ExtFree == RaceExternal \/ Settled
 Init ==
     /\ disk = Opened /\ raw = Opened /\ saved = Opened
     /\ view = None /\ editing = FALSE
-    /\ diskHash = None
-    /\ hashQ = <<None>>            \* loadFile has just asked for the hash
+    \* open_file returns the hash alongside the content it read, so a freshly
+    \* opened tab already holds the baseline; there is no "first hash still
+    \* in flight" window any more.
+    /\ diskHash = Opened
     /\ watching = TRUE /\ fsEvent = FALSE /\ suppress = FALSE
     /\ reloadQ = <<>>
     /\ sv = "idle" /\ svLive = None /\ svContent = None /\ svConfirmed = FALSE
@@ -99,7 +106,7 @@ Init ==
 EnterEdit ==
     /\ UserFree /\ ~editing
     /\ editing' = TRUE /\ view' = raw
-    /\ UNCHANGED <<disk, raw, saved, diskHash, hashQ, watching, fsEvent, suppress,
+    /\ UNCHANGED <<disk, raw, saved, diskHash, watching, fsEvent, suppress,
                    reloadQ, sv, svLive, svContent, svConfirmed, nEdits, nExt,
                    work, lostExt, falseAlarm>>
 
@@ -108,7 +115,7 @@ Type ==
     /\ UserFree /\ editing /\ nEdits < MaxEdits
     /\ nEdits' = nEdits + 1
     /\ view' = Typed(nEdits + 1) /\ raw' = Typed(nEdits + 1) /\ work' = Typed(nEdits + 1)
-    /\ UNCHANGED <<disk, saved, editing, diskHash, hashQ, watching, fsEvent, suppress,
+    /\ UNCHANGED <<disk, saved, editing, diskHash, watching, fsEvent, suppress,
                    reloadQ, sv, svLive, svContent, svConfirmed, nExt,
                    lostExt, falseAlarm>>
 
@@ -116,7 +123,7 @@ Type ==
 ExitEdit ==
     /\ UserFree /\ editing
     /\ editing' = FALSE /\ view' = None
-    /\ UNCHANGED <<disk, raw, saved, diskHash, hashQ, watching, fsEvent, suppress,
+    /\ UNCHANGED <<disk, raw, saved, diskHash, watching, fsEvent, suppress,
                    reloadQ, sv, svLive, svContent, svConfirmed, nEdits, nExt,
                    work, lostExt, falseAlarm>>
 
@@ -124,7 +131,7 @@ ExitEdit ==
 Discard ==
     /\ UserFree /\ editing /\ Dirty
     /\ raw' = saved /\ view' = saved /\ work' = None
-    /\ UNCHANGED <<disk, saved, editing, diskHash, hashQ, watching, fsEvent, suppress,
+    /\ UNCHANGED <<disk, saved, editing, diskHash, watching, fsEvent, suppress,
                    reloadQ, sv, svLive, svContent, svConfirmed, nEdits, nExt,
                    lostExt, falseAlarm>>
 
@@ -133,27 +140,20 @@ UserReload ==
     /\ UserFree /\ reloadQ = <<>>
     /\ ~editing /\ (GuardReload => ~Dirty)
     /\ reloadQ' = Append(reloadQ, [by |-> "user", val |-> None])
-    /\ UNCHANGED <<disk, raw, saved, view, editing, diskHash, hashQ, watching, fsEvent,
+    /\ UNCHANGED <<disk, raw, saved, view, editing, diskHash, watching, fsEvent,
                    suppress, sv, svLive, svContent, svConfirmed, nEdits, nExt,
                    work, lostExt, falseAlarm>>
 
 \* loadFile, ui/tabs.ts, for a path that already has a tab: openInNewTab only
-\* switches to it (parking the editor into tab.raw), then file_sha256 goes out
-\* and its result is stored on the existing tab.
+\* switches to it (parking the editor into tab.raw), and open_file's result —
+\* which now carries the sha256 of exactly the bytes it read — is stored on
+\* the existing tab as tab.diskHash. The tab's content is NOT updated, so the
+\* baseline can describe content the tab does not hold (finding F1).
 ReopenSameFile ==
-    /\ Reopen /\ UserFree /\ Len(hashQ) < 2
+    /\ Reopen /\ UserFree
     /\ raw' = IF editing THEN view ELSE raw
-    /\ hashQ' = Append(hashQ, None)
-    /\ UNCHANGED <<disk, saved, view, editing, diskHash, watching, fsEvent, suppress,
-                   reloadQ, sv, svLive, svContent, svConfirmed, nEdits, nExt,
-                   work, lostExt, falseAlarm>>
-
-\* syncWatcher, ui/folder.ts, runs whenever a tab or folder opens or closes;
-\* set_watch_paths, src-tauri/src/watcher.rs, then builds a fresh watcher.
-OtherTabChanges ==
-    /\ OtherTabs /\ UserFree /\ ~watching
-    /\ watching' = TRUE
-    /\ UNCHANGED <<disk, raw, saved, view, editing, diskHash, hashQ, fsEvent, suppress,
+    /\ diskHash' = disk
+    /\ UNCHANGED <<disk, saved, view, editing, watching, fsEvent, suppress,
                    reloadQ, sv, svLive, svContent, svConfirmed, nEdits, nExt,
                    work, lostExt, falseAlarm>>
 
@@ -161,13 +161,15 @@ OtherTabChanges ==
 \* Saving: saveActiveFile, editor/editor.ts
 
 \* Up to the first await. With no tab.diskHash yet the check is skipped and
-\* save_file goes out at once with the current buffer.
+\* save_file goes out at once with the current buffer. (diskHash is set at
+\* open now, so the skip branch is only reachable for a tab whose backend
+\* result was missing the hash.)
 SaveStart ==
-    /\ UserFree /\ sv = "idle" /\ Dirty /\ Len(hashQ) < 2
+    /\ UserFree /\ sv = "idle" /\ Dirty
     /\ IF GuardHash /\ diskHash # None
        THEN sv' = "hash" /\ UNCHANGED svContent
        ELSE sv' = "write" /\ svContent' = raw
-    /\ UNCHANGED <<disk, raw, saved, view, editing, diskHash, hashQ, watching, fsEvent,
+    /\ UNCHANGED <<disk, raw, saved, view, editing, diskHash, watching, fsEvent,
                    suppress, reloadQ, svLive, svConfirmed, nEdits, nExt,
                    work, lostExt, falseAlarm>>
 
@@ -175,7 +177,7 @@ SaveStart ==
 SaveHashRead ==
     /\ sv = "hash"
     /\ svLive' = disk /\ sv' = "cmp"
-    /\ UNCHANGED <<disk, raw, saved, view, editing, diskHash, hashQ, watching, fsEvent,
+    /\ UNCHANGED <<disk, raw, saved, view, editing, diskHash, watching, fsEvent,
                    suppress, reloadQ, svContent, svConfirmed, nEdits, nExt,
                    work, lostExt, falseAlarm>>
 
@@ -190,7 +192,7 @@ SaveCompare ==
        ELSE /\ sv' = "write" /\ svContent' = raw
             /\ UNCHANGED falseAlarm
     /\ svLive' = None
-    /\ UNCHANGED <<disk, raw, saved, view, editing, diskHash, hashQ, watching, fsEvent,
+    /\ UNCHANGED <<disk, raw, saved, view, editing, diskHash, watching, fsEvent,
                    suppress, reloadQ, svConfirmed, nEdits, nExt,
                    work, lostExt>>
 
@@ -198,7 +200,7 @@ SaveCompare ==
 PromptOverwrite ==
     /\ sv = "prompt"
     /\ sv' = "write" /\ svContent' = raw /\ svConfirmed' = TRUE
-    /\ UNCHANGED <<disk, raw, saved, view, editing, diskHash, hashQ, watching, fsEvent,
+    /\ UNCHANGED <<disk, raw, saved, view, editing, diskHash, watching, fsEvent,
                    suppress, reloadQ, svLive, nEdits, nExt, work,
                    lostExt, falseAlarm>>
 
@@ -206,58 +208,40 @@ PromptOverwrite ==
 PromptCancel ==
     /\ sv = "prompt"
     /\ sv' = "idle"
-    /\ UNCHANGED <<disk, raw, saved, view, editing, diskHash, hashQ, watching, fsEvent,
+    /\ UNCHANGED <<disk, raw, saved, view, editing, diskHash, watching, fsEvent,
                    suppress, reloadQ, svLive, svContent, svConfirmed, nEdits, nExt,
                    work, lostExt, falseAlarm>>
 
 \* save_file -> atomic_write, src-tauri/src/commands.rs: a temp file is renamed
-\* over the target. The watcher reports that rename, and a watch on the file
-\* itself (no folder open) then points at the replaced file and goes quiet.
+\* over the target. The watcher reports that rename; the watch survives it —
+\* set_watch_paths also watches the file's parent directory (whose inode
+\* outlives the replaced file), and the Rescan re-emit covers inotify queue
+\* overflow — so `watching` stays TRUE here.
 SaveWrite ==
     /\ sv = "write"
     /\ lostExt' = (lostExt \/ (disk # saved /\ ~svConfirmed))
     /\ disk' = svContent
     /\ work' = IF work = svContent THEN None ELSE work
     /\ fsEvent' = (fsEvent \/ watching)
-    /\ watching' = (watching /\ FolderOpen)
     /\ sv' = "done"
-    /\ UNCHANGED <<raw, saved, view, editing, diskHash, hashQ, suppress, reloadQ,
+    /\ UNCHANGED <<raw, saved, view, editing, diskHash, watching, suppress, reloadQ,
                    svLive, svContent, svConfirmed, nEdits, nExt, falseAlarm>>
 
-\* Back in JavaScript after save_file: tab.savedRaw, state.lastSaveAt, and a
-\* fresh file_sha256 call whose result will become tab.diskHash.
+\* Back in JavaScript after save_file: tab.savedRaw takes the content written,
+\* and tab.diskHash takes the sha256 save_file returned — the hash of exactly
+\* the bytes it wrote, computed in the same backend step as the write. There
+\* is no separate hash read to race an outside writer.
 SaveDone ==
     /\ sv = "done"
-    /\ saved' = svContent /\ suppress' = TRUE
-    /\ hashQ' = Append(hashQ, None)
+    /\ saved' = svContent /\ diskHash' = svContent /\ suppress' = TRUE
     /\ sv' = "idle" /\ svConfirmed' = FALSE /\ svContent' = None
-    /\ UNCHANGED <<disk, raw, view, editing, diskHash, watching, fsEvent, reloadQ,
+    /\ UNCHANGED <<disk, raw, view, editing, watching, fsEvent, reloadQ,
                    svLive, nEdits, nExt, work, lostExt, falseAlarm>>
 
 \* SAVE_SUPPRESS_MS (1500) runs out, core/tab-state.ts.
 SuppressExpires ==
     /\ suppress /\ suppress' = FALSE
-    /\ UNCHANGED <<disk, raw, saved, view, editing, diskHash, hashQ, watching, fsEvent,
-                   reloadQ, sv, svLive, svContent, svConfirmed, nEdits, nExt,
-                   work, lostExt, falseAlarm>>
-
-----------------------------------------------------------------------------
-\* Hashes requested by loadFile and saveActiveFile (fire and forget)
-
-\* file_sha256 reads the file.
-HashRead(i) ==
-    /\ hashQ[i] = None
-    /\ hashQ' = [hashQ EXCEPT ![i] = disk]
-    /\ UNCHANGED <<disk, raw, saved, view, editing, diskHash, watching, fsEvent, suppress,
-                   reloadQ, sv, svLive, svContent, svConfirmed, nEdits, nExt,
-                   work, lostExt, falseAlarm>>
-
-\* The .then callback stores it: tab.diskHash = hash. Calls can finish in any order.
-HashApply(i) ==
-    /\ hashQ[i] # None
-    /\ diskHash' = hashQ[i]
-    /\ hashQ' = RemoveAt(hashQ, i)
-    /\ UNCHANGED <<disk, raw, saved, view, editing, watching, fsEvent, suppress,
+    /\ UNCHANGED <<disk, raw, saved, view, editing, diskHash, watching, fsEvent,
                    reloadQ, sv, svLive, svContent, svConfirmed, nEdits, nExt,
                    work, lostExt, falseAlarm>>
 
@@ -269,7 +253,7 @@ OutsideWrite ==
     /\ ExtFree /\ nExt < MaxExt
     /\ nExt' = nExt + 1 /\ disk' = Outside(nExt + 1)
     /\ fsEvent' = (fsEvent \/ watching)
-    /\ UNCHANGED <<raw, saved, view, editing, diskHash, hashQ, watching, suppress,
+    /\ UNCHANGED <<raw, saved, view, editing, diskHash, watching, suppress,
                    reloadQ, sv, svLive, svContent, svConfirmed, nEdits,
                    work, lostExt, falseAlarm>>
 
@@ -279,17 +263,18 @@ OutsideRestore ==
     /\ ExtRestore /\ ExtFree /\ nExt < MaxExt /\ disk # Opened
     /\ nExt' = nExt + 1 /\ disk' = Opened
     /\ fsEvent' = (fsEvent \/ watching)
-    /\ UNCHANGED <<raw, saved, view, editing, diskHash, hashQ, watching, suppress,
+    /\ UNCHANGED <<raw, saved, view, editing, diskHash, watching, suppress,
                    reloadQ, sv, svLive, svContent, svConfirmed, nEdits,
                    work, lostExt, falseAlarm>>
 
 \* It saves by renaming a new file over the old one, as many editors do.
+\* The file's own watch would die with the replaced inode, but the parent
+\* directory's watch survives the swap and reports the replacement.
 OutsideRename ==
     /\ ExtRename /\ ExtFree /\ nExt < MaxExt
     /\ nExt' = nExt + 1 /\ disk' = Outside(nExt + 1)
     /\ fsEvent' = (fsEvent \/ watching)
-    /\ watching' = (watching /\ FolderOpen)
-    /\ UNCHANGED <<raw, saved, view, editing, diskHash, hashQ, suppress,
+    /\ UNCHANGED <<raw, saved, view, editing, diskHash, watching, suppress,
                    reloadQ, sv, svLive, svContent, svConfirmed, nEdits,
                    work, lostExt, falseAlarm>>
 
@@ -303,7 +288,7 @@ FsFlush ==
     /\ IF editing \/ (GuardDirty /\ Dirty) \/ suppress
        THEN UNCHANGED reloadQ
        ELSE reloadQ' = Append(reloadQ, [by |-> "watcher", val |-> None])
-    /\ UNCHANGED <<disk, raw, saved, view, editing, diskHash, hashQ, watching, suppress,
+    /\ UNCHANGED <<disk, raw, saved, view, editing, diskHash, watching, suppress,
                    sv, svLive, svContent, svConfirmed, nEdits, nExt,
                    work, lostExt, falseAlarm>>
 
@@ -311,35 +296,47 @@ FsFlush ==
 ReloadRead(i) ==
     /\ reloadQ[i].val = None
     /\ reloadQ' = [reloadQ EXCEPT ![i].val = disk]
-    /\ UNCHANGED <<disk, raw, saved, view, editing, diskHash, hashQ, watching, fsEvent,
+    /\ UNCHANGED <<disk, raw, saved, view, editing, diskHash, watching, fsEvent,
                    suppress, sv, svLive, svContent, svConfirmed, nEdits, nExt,
                    work, lostExt, falseAlarm>>
 
-\* Back in JavaScript: tab.raw and tab.savedRaw take the content read.
-\* tab.diskHash is not touched. The watcher path leaves a mounted editor
-\* alone; reloadFile ends in applyActiveTab, which rebuilds it from tab.raw.
+\* Back in JavaScript: the result is applied only if the guard still holds —
+\* reloadFile re-checks editing/dirty after the await, flushFsChanges
+\* re-checks those plus saveRecentlyFor. A read that landed while the user
+\* started editing (or a save went out) is dropped instead of clobbering the
+\* live buffer. When applied, tab.raw and tab.savedRaw take the content read
+\* and tab.diskHash takes the sha256 open_file returned with it, so the
+\* baseline always describes exactly what the tab now holds. A watcher reload
+\* never touches a mounted editor; reloadFile ends in applyActiveTab, which
+\* rebuilds it from tab.raw (unreachable here: applying requires ~editing).
 ReloadApply(i) ==
     /\ reloadQ[i].val # None
-    /\ raw' = reloadQ[i].val /\ saved' = reloadQ[i].val
-    /\ view' = IF editing /\ reloadQ[i].by = "user" THEN reloadQ[i].val ELSE view
+    /\ IF (reloadQ[i].by = "user"
+           /\ (editing \/ (GuardReload /\ Dirty)))
+           \/ (reloadQ[i].by = "watcher"
+               /\ (editing \/ (GuardDirty /\ Dirty) \/ suppress))
+       THEN /\ UNCHANGED <<raw, saved, view, diskHash>>
+            /\ UNCHANGED <<disk, editing, watching, fsEvent, suppress,
+                           sv, svLive, svContent, svConfirmed, nEdits, nExt,
+                           work, lostExt, falseAlarm>>
+       ELSE /\ raw' = reloadQ[i].val
+            /\ saved' = reloadQ[i].val
+            /\ diskHash' = reloadQ[i].val
+            /\ UNCHANGED <<view, disk, editing, watching, fsEvent, suppress,
+                           sv, svLive, svContent, svConfirmed, nEdits, nExt,
+                           work, lostExt, falseAlarm>>
     /\ reloadQ' = RemoveAt(reloadQ, i)
-    /\ UNCHANGED <<disk, editing, diskHash, hashQ, watching, fsEvent, suppress,
-                   sv, svLive, svContent, svConfirmed, nEdits, nExt,
-                   work, lostExt, falseAlarm>>
 
 ----------------------------------------------------------------------------
 
-HashReads == \E i \in 1..Len(hashQ) : HashRead(i)
-HashApplies == \E i \in 1..Len(hashQ) : HashApply(i)
 ReloadReads == \E i \in 1..Len(reloadQ) : ReloadRead(i)
 ReloadApplies == \E i \in 1..Len(reloadQ) : ReloadApply(i)
 
 Next ==
     \/ EnterEdit \/ Type \/ ExitEdit \/ Discard \/ UserReload
-    \/ ReopenSameFile \/ OtherTabChanges
+    \/ ReopenSameFile
     \/ SaveStart \/ SaveHashRead \/ SaveCompare \/ PromptOverwrite \/ PromptCancel
     \/ SaveWrite \/ SaveDone \/ SuppressExpires
-    \/ HashReads \/ HashApplies
     \/ OutsideWrite \/ OutsideRename \/ OutsideRestore
     \/ FsFlush
     \/ ReloadReads \/ ReloadApplies

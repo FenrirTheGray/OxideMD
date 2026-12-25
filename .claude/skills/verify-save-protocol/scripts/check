@@ -60,30 +60,27 @@ COVERED = [
 ]
 
 WORDS = {
-    "Init": "You open the file. OxideMD has asked for its hash but not received it yet.",
+    "Init": "You open the file. OxideMD holds its content and the hash of those bytes.",
     "EnterEdit": "You switch to edit mode.",
     "Type": "You type.",
     "ExitEdit": "You leave edit mode.",
     "Discard": "You discard your changes.",
     "UserReload": "You press Reload.",
     "ReopenSameFile": "You open the same file again (sidebar, recent list, file manager).",
-    "OtherTabChanges": "You open or close another tab or folder, which re-arms the file watcher.",
     "SaveStart": "You press Save.",
     "SaveHashRead": "OxideMD reads the file's current hash.",
     "SaveCompare": "OxideMD compares that hash with the one it remembers.",
     "PromptOverwrite": "The 'File changed on disk' warning is up; you choose Overwrite.",
     "PromptCancel": "The 'File changed on disk' warning is up; you choose Cancel.",
     "SaveWrite": "OxideMD writes your buffer over the file.",
-    "SaveDone": "OxideMD marks the tab saved and asks for the file's new hash.",
+    "SaveDone": "OxideMD marks the tab saved and remembers the hash of the bytes it just wrote.",
     "SuppressExpires": "1.5 seconds pass since the last save.",
-    "HashReads": "A pending hash request reads the file.",
-    "HashApplies": "That hash arrives and OxideMD remembers it as the file's hash.",
     "OutsideWrite": "Another program rewrites the file in place.",
     "OutsideRename": "Another program saves the file by renaming a new one over it.",
     "OutsideRestore": "Another program puts back the content the file had when you opened it.",
     "FsFlush": "OxideMD handles the 'file changed' notification.",
     "ReloadReads": "A pending reload reads the file.",
-    "ReloadApplies": "The reload lands: the tab now holds what was read.",
+    "ReloadApplies": "The reload lands: the tab now holds what was read (or the stale read is dropped).",
 }
 
 

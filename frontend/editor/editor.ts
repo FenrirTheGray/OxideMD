@@ -18,7 +18,7 @@ import { syncToolbar, renderTabBar, rerender, applyActiveTab } from "../ui/tabs.
 import { syncWatcher } from "../ui/folder.ts";
 import {
   activeTab, isDirty, isPreviewVisible, isRenderedEditing, singlePaneMQ, renderContent, hydrateImages,
-  setLoading, clearStatus, applyZoom, updateSaveStatus,
+  setLoading, clearStatus, applyZoom, updateSaveStatus, noteSave,
 } from "../core/tab-state.ts";
 import { closeSearch, updateSearchCount } from "../features/search.ts";
 import { updateCounts, updateCountsFrom, countWords } from "../ui/counts.ts";
@@ -922,29 +922,38 @@ function patchPreviewDom(container: HTMLElement, html: string) {
 // path. A clean buffer (matches savedRaw) clears the draft instead of
 // writing one, so closing the file after a save leaves no stale entry.
 //
-// One shared timer across all tabs is intentional — drafts only need to
-// catch crashes/window-closes, and tab.raw is still authoritative until
-// the app exits, so a momentarily-stale draft on rapid tab switching is
-// acceptable. See draft-store.js for the on-disk format.
+// One pending timer PER PATH, not one shared timer: a single timer let
+// typing in tab B cancel tab A's pending write outright (a crash within
+// the debounce window then loses A's last edits), and let one file's
+// discard-cancel kill another file's pending draft. See draft-store.ts
+// for the on-disk format.
 const DRAFT_DEBOUNCE_MS = 800;
-let draftTimer = null;
+const draftTimers = new Map();
 
 function scheduleDraftWrite(tab) {
-  if (draftTimer) clearTimeout(draftTimer);
-  draftTimer = setTimeout(() => {
-    draftTimer = null;
-    if (!tab?.path) return;
+  if (!tab?.path) return;
+  const prev = draftTimers.get(tab.path);
+  if (prev) clearTimeout(prev);
+  draftTimers.set(tab.path, setTimeout(() => {
+    draftTimers.delete(tab.path);
+    // Read the buffer at fire time — tab.raw is kept current by the
+    // doc-change listener, so a pause after scheduling still drafts the
+    // latest text.
     const buf = tab.raw ?? '';
     const disk = tab.savedRaw ?? '';
     if (buf !== disk) writeDraft(tab.path, buf, tab.diskHash || null);
     else clearDraft(tab.path);
-  }, DRAFT_DEBOUNCE_MS);
+  }, DRAFT_DEBOUNCE_MS));
 }
 
-// Cancel any pending debounced write so a subsequent clearDraft isn't
-// undone by a stale timer firing after the user explicitly discarded.
-export function cancelPendingDraftWrite() {
-  if (draftTimer) { clearTimeout(draftTimer); draftTimer = null; }
+// Cancel the pending debounced write for one file, so a subsequent
+// clearDraft isn't undone by a stale timer firing after the user
+// explicitly discarded. Other files' pending writes are untouched.
+export function cancelPendingDraftWrite(tab) {
+  const path = tab?.path;
+  if (!path) return;
+  const t = draftTimers.get(path);
+  if (t) { clearTimeout(t); draftTimers.delete(path); }
 }
 
 // ── Live preview render (debounced) ──────────────────────────────────
@@ -1014,6 +1023,7 @@ export async function enterEditMode() {
       tab.raw = result.raw ?? '';
       tab.savedRaw = tab.raw;
       tab.html = result.html;
+      if (result.sha256) tab.diskHash = result.sha256;
     } catch {
       clearStatus();
       return;
@@ -1132,11 +1142,10 @@ async function saveUntitledTab(tab) {
   tab.savedRaw = tab.raw;
   tab.isNew = false;
   tab.newFileDir = null;
-  state.lastSaveAt = Date.now();
-  state.lastSavedPath = tab.path;
-  invoke('file_sha256', { path: tab.path })
-    .then((hash) => { tab.diskHash = hash; })
-    .catch(() => {});
+  noteSave(tab.path);
+  // Baseline for the overwrite guard: the hash of exactly the bytes
+  // save_new_file wrote — no second (racy) read of the file.
+  if (result.sha256) tab.diskHash = result.sha256;
   // Park the live CM state so the remount below keeps undo history,
   // selection, and scroll instead of rebuilding from the string (the first
   // save of an untitled note used to wipe undo and jump the caret to the
@@ -1193,12 +1202,11 @@ export async function saveActiveFile({ skipFormat = false } = {}) {
     tab.html = result.html;
     tab.title = result.title;
     tab.savedRaw = result.raw ?? tab.raw ?? '';
-    state.lastSaveAt = Date.now();
-    state.lastSavedPath = tab.path;
+    noteSave(tab.path);
     clearDraft(tab.path);
-    invoke('file_sha256', { path: tab.path })
-      .then((hash) => { tab.diskHash = hash; })
-      .catch(() => {});
+    // Baseline for the overwrite guard: the hash of exactly the bytes
+    // save_file wrote — no second (racy) read of the file.
+    if (result.sha256) tab.diskHash = result.sha256;
     syncToolbar();
     renderTabBar();
     return true;
@@ -1224,7 +1232,7 @@ export async function discardActiveFile() {
   if (!isDirty(tab)) return;
   const decision = await promptDiscardChanges(tab);
   if (decision !== 'discard') return;
-  cancelPendingDraftWrite();
+  cancelPendingDraftWrite(tab);
   if (tab.path) clearDraft(tab.path);
   const restored = tab.savedRaw ?? '';
   tab.raw = restored;

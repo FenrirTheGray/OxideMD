@@ -62,7 +62,13 @@ fn perform_reset_all() -> Result<Vec<PathBuf>, String> {
 /// confirmation, matching how `rm -rf`-shaped commands usually behave.
 /// Returns `true` if the flag was present (caller should exit).
 fn maybe_handle_reset_all() -> bool {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // args_os, not args: a non-UTF-8 argv entry makes `args()` panic, and
+    // this runs before the app (or any error handling) exists. The flags we
+    // match are ASCII, so a lossy conversion is safe here.
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
     if !args.iter().any(|a| a == "--reset-all") {
         return false;
     }

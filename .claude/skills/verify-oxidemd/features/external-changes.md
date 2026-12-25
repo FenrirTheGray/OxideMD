@@ -37,8 +37,8 @@ Preconditions:
 ## Gotchas
 
 - Wait at least 1.5 seconds after an in-app save before making an outside change. The app ignores change events for that long after its own save, by design.
-- Known defect at commit `f9d4379`: **No false warning fails.** After an automatic reload, the next save shows `File changed on disk` although the tab already has the latest content.
-- Known defect at commit `f9d4379`: **Reload after a save fails.** Once OxideMD has saved a file, later outside changes to it are not reloaded until another tab or folder is opened or closed. The same happens after another program replaces the file by renaming a new one over it: the first such change reloads, the second does not. `Reload` still works.
+- Fixed since `f9d4379`: **No false warning.** An automatic reload now stores the sha256 `open_file` returns with the reloaded content, so the next save does not show `File changed on disk`. Verified above.
+- Fixed since `f9d4379`: **Reload after a save.** The watcher also watches the file's parent directory, so it survives OxideMD's own rename-based saves and outside rename-over saves; later outside changes reload, including two consecutive rename-based outside saves. Verified above.
 - Known defect at commit `f9d4379`: re-opening the file that is already open (`$OXV open $D`) between **Keep unsaved edits** and **Warn before overwriting** makes the save go through with no warning, and the outside change is lost. Do not add that step to this recipe except to test that defect.
 - `printf > file` rewrites the file in place. A program that saves by renaming a new file over the old one behaves differently; test both when working on the watcher.
 - With a folder open in the sidebar, the folder is watched too and the reload defects above may not reproduce. This recipe is for a single file with no folder.

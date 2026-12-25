@@ -157,9 +157,9 @@ export function switchToTab(id) {
 }
 
 export async function closeTab(id) {
-  const idx = tabs.findIndex(t => t.id === id);
+  let idx = tabs.findIndex(t => t.id === id);
   if (idx === -1) return;
-  const tab = tabs[idx];
+  let tab = tabs[idx];
 
   // Capture pending edits from the live editor into the tab buffer so
   // isDirty() sees the user's latest keystrokes, not a stale snapshot.
@@ -174,14 +174,26 @@ export async function closeTab(id) {
     if (id !== state.activeTabId) switchToTab(id);
     const decision = await promptUnsavedChanges(tab);
     if (decision === 'cancel') return;
+    // The prompt is modal, but re-resolve by id regardless: anything that
+    // reordered or dropped tabs during the await would leave `idx` stale,
+    // and splicing the old slot would remove the wrong tab.
+    idx = tabs.findIndex(t => t.id === id);
+    if (idx === -1) return;
+    tab = tabs[idx];
     if (decision === 'save') {
-      const ok = (await editorModule()?.saveActiveFile()) ?? false;
+      const ok = await (await loadEditorModule()).saveActiveFile();
       if (!ok) return;
+      // saveActiveFile itself awaits IPC and may show an Overwrite or Save-As
+      // prompt; re-resolve again so the splice below always hits this tab.
+      idx = tabs.findIndex(t => t.id === id);
+      if (idx === -1) return;
+      tab = tabs[idx];
     } else if (decision === 'discard') {
       // User explicitly threw away the in-memory edits — cancel any
-      // pending debounced draft write first (otherwise it could re-write
-      // the draft after we clear it), then drop the localStorage entry.
-      editorModule()?.cancelPendingDraftWrite();
+      // pending debounced draft write for THIS file first (otherwise it
+      // could re-write the draft after we clear it), then drop the
+      // localStorage entry. Other files' pending writes are left alone.
+      editorModule()?.cancelPendingDraftWrite(tab);
       if (tab.path) clearDraft(tab.path);
     }
   }
@@ -232,11 +244,14 @@ export function dropTabsForDeletedPath(deletedPath) {
   // Tear down the live editor first if the active tab is among the dropped.
   const cur = activeTab();
   if (cur && cur.editing && isAffected(cur.path)) {
-    editorModule()?.cancelPendingDraftWrite();
     editorModule()?.exitEditMode({ keepHtml: false });
   }
 
   for (const t of affected) {
+    // Cancel any pending debounced draft write for every dropped tab (not
+    // only the active one), so a background timer can't recreate a draft
+    // for a file that was just deleted.
+    editorModule()?.cancelPendingDraftWrite(t);
     if (t.path) clearDraft(t.path);
     const idx = tabs.findIndex(x => x.id === t.id);
     if (idx !== -1) tabs.splice(idx, 1);
@@ -611,10 +626,44 @@ tabNextEl.addEventListener('click', () => switchTabBy(1));
 tabBarEl.addEventListener('scroll', updateTabOverflow);
 new ResizeObserver(updateTabOverflow).observe(tabBarEl);
 
+// Opening a file while a modal <dialog> is up would complete its async
+// load and then switch tabs behind the prompt — and the modal's pending
+// answer (save/discard/recover) acts on the tab it was opened for, so it
+// would land on the wrong one. Defer instead: queue the path and drain
+// when the dialog closes (same semantics as app.ts's openWhenNoModal,
+// which covers the external-open paths; this covers the in-app ones).
+const modalOpen = () => !!document.querySelector('dialog[open]');
+const pendingLoadFile = [];
+let drainingLoads = false;
+async function drainPendingLoads() {
+  if (drainingLoads) return;
+  drainingLoads = true;
+  try {
+    while (pendingLoadFile.length && !modalOpen()) {
+      await loadFile(pendingLoadFile.shift());
+    }
+  } finally {
+    drainingLoads = false;
+  }
+}
+document.querySelectorAll('dialog').forEach((d) =>
+  d.addEventListener('close', () => { drainPendingLoads(); }));
+
 export async function loadFile(path) {
+  if (modalOpen()) {
+    pendingLoadFile.push(path);
+    return;
+  }
   setLoading();
   try {
     const result = await invoke('open_file', { path });
+    // A modal may have opened while the file was being read from disk;
+    // defer opening/switching tabs until it closes rather than mutating
+    // behind the active prompt.
+    if (modalOpen()) {
+      pendingLoadFile.push(result.path || path);
+      return;
+    }
     const realPath = result.path || path;
     // A draft is only worth offering on first-open of a path: re-clicking
     // an already-open tab just switches to it and shouldn't re-prompt.
@@ -623,12 +672,13 @@ export async function loadFile(path) {
     invoke('mark_recent_file', { path: realPath })
       .then(applyRecentFiles)
       .catch(() => {});
-    invoke('file_sha256', { path: realPath })
-      .then((hash) => {
-        const tab = tabs.find(t => t.path === realPath);
-        if (tab) tab.diskHash = hash;
-      })
-      .catch(() => {});
+    // Seed the disk baseline from the hash open_file computed alongside the
+    // exact bytes it read. A separate file_sha256 read races external
+    // writers: an edit landing between the read and the hash would store a
+    // baseline that doesn't match the content we loaded, and the first
+    // save would then either skip its overwrite warning or false-positive.
+    const tab = tabs.find(t => t.path === realPath);
+    if (tab && result.sha256) tab.diskHash = result.sha256;
     if (!wasAlreadyOpen) await maybeOfferDraftRecovery(realPath, result.raw ?? '');
   } catch (e) {
     showErrorModal('Could not open file', 'An error occurred while opening the file.', e);
@@ -648,26 +698,46 @@ export async function loadFile(path) {
 // — likely an external edit. We pass that signal through to
 // promptRecoverDraft so the dialog can warn the user before they choose
 // to overwrite the newer disk content with their (older) draft.
+// Paths with a draft-recovery prompt currently on screen. Two rapid opens
+// of the same path (double-click, anchor + tree click) would otherwise
+// stack two prompts and apply both decisions to the same buffer.
+const draftRecoveryInFlight = new Set();
+
 async function maybeOfferDraftRecovery(path, diskRaw) {
-  const draft = await readDraft(path);
-  if (!draft) return;
-  if (draft.content === diskRaw) { clearDraft(path); return; }
-  const tab = tabs.find(t => t.path === path);
-  if (!tab) return;
-  let conflict = false;
-  if (draft.diskHashAtWrite) {
-    try {
-      const liveHash = await invoke('file_sha256', { path });
-      if (liveHash && liveHash !== draft.diskHashAtWrite) conflict = true;
-    } catch {}
-  }
-  const decision = await promptRecoverDraft(tab, draft, { conflict });
-  if (decision === 'save') {
-    tab.raw = draft.content;
-    tab.editorState = undefined; // buffer replaced — rebuild CM state from it
-    await (await loadEditorModule()).enterEditMode();
-  } else if (decision === 'discard') {
-    clearDraft(path);
+  if (draftRecoveryInFlight.has(path)) return;
+  draftRecoveryInFlight.add(path);
+  try {
+    const draft = await readDraft(path);
+    if (!draft) return;
+    if (draft.content === diskRaw) { clearDraft(path); return; }
+    const tab = tabs.find(t => t.path === path);
+    if (!tab) return;
+    let conflict = false;
+    if (draft.diskHashAtWrite) {
+      try {
+        const liveHash = await invoke('file_sha256', { path });
+        if (liveHash && liveHash !== draft.diskHashAtWrite) conflict = true;
+      } catch {}
+    }
+    const decision = await promptRecoverDraft(tab, draft, { conflict });
+    // The tab may have been closed while the prompt was up.
+    if (!tabs.includes(tab)) return;
+    if (decision === 'save') {
+      tab.raw = draft.content;
+      tab.editorState = undefined; // buffer replaced — rebuild CM state from it
+      // enterEditMode() acts on the ACTIVE tab: only auto-edit when this
+      // tab still is. Otherwise the draft stays staged in the buffer and
+      // the tab shows dirty — the user can enter edit mode deliberately.
+      if (tab.id === state.activeTabId) {
+        await (await loadEditorModule()).enterEditMode();
+      } else {
+        renderTabBar();
+      }
+    } else if (decision === 'discard') {
+      clearDraft(path);
+    }
+  } finally {
+    draftRecoveryInFlight.delete(path);
   }
 }
 
@@ -740,12 +810,18 @@ export async function reloadFile() {
   setLoading();
   try {
     const result = await invoke('open_file', { path: tab.path });
+    // The load took time; the user may have closed the tab or started
+    // editing in the meantime. Re-check before clobbering the buffer.
+    if (!tabs.includes(tab) || tab.editing || isDirty(tab)) return;
     tab.html = result.html;
     tab.title = result.title;
     tab.raw = result.raw ?? '';
     tab.savedRaw = tab.raw;
     tab.editorState = undefined; // disk content changed — drop stale CM state
-    applyActiveTab();
+    // Baseline for the save-time overwrite guard: the hash of exactly the
+    // bytes this result reflects (no separate racy re-read).
+    if (result.sha256) tab.diskHash = result.sha256;
+    if (tab.id === state.activeTabId) applyActiveTab();
     renderTabBar();
   } catch (e) {
     showErrorModal('Could not open file', 'An error occurred while opening the file.', e);

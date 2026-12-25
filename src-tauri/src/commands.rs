@@ -18,7 +18,7 @@ use tauri_plugin_updater::UpdaterExt;
 /// relative images resolve), and derive the tab title. `raw` is both the
 /// source rendered and the buffer handed back, with CRLF line breaks turned
 /// into LF (see `to_lf`).
-fn build_open_result(canonical: PathBuf, raw: String) -> OpenResult {
+fn build_open_result(canonical: PathBuf, raw: String, sha256: String) -> OpenResult {
     let canonical = strip_windows_verbatim(canonical);
     let raw = to_lf(raw);
     let html = markdown::render(&raw, canonical.parent());
@@ -32,6 +32,7 @@ fn build_open_result(canonical: PathBuf, raw: String) -> OpenResult {
         title,
         path: canonical.to_string_lossy().into_owned(),
         raw,
+        sha256,
     }
 }
 
@@ -39,12 +40,17 @@ fn build_open_result(canonical: PathBuf, raw: String) -> OpenResult {
 pub async fn open_file(path: String) -> Result<OpenResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let raw = PathBuf::from(&path);
-        let content = fs::read_to_string(&raw).map_err(|e| e.to_string())?;
+        // Read the bytes once and hash exactly what was read: the returned
+        // `sha256` is the disk state this result reflects, so the frontend
+        // never needs a second (racy) hash read to establish its baseline.
+        let bytes = fs::read(&raw).map_err(|e| e.to_string())?;
+        let sha = sha256_hex(&bytes);
+        let content = String::from_utf8(bytes).map_err(|e| e.to_string())?;
         // Canonicalize so callers always receive the same path string for
         // the same file, regardless of how it was first referenced (tree
         // entry, link, drop, CLI). This is the dedup key for tabs.
         let canonical = fs::canonicalize(&raw).unwrap_or(raw);
-        Ok(build_open_result(canonical, content))
+        Ok(build_open_result(canonical, content, sha))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -73,20 +79,55 @@ pub async fn render_preview(content: String, path: String) -> Result<String, Str
 /// replace doesn't silently reset the file's mode.
 fn atomic_write(path: &std::path::Path, content: &str) -> Result<(), String> {
     use std::io::Write;
-    let dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+    // If the target is a symlink, write to what it points at: a rename over
+    // a link path replaces the link itself — the old target keeps the old
+    // content and the user's symlink setup is destroyed.
+    let target = resolve_symlink_target(path);
+    let dir = target.parent().unwrap_or_else(|| std::path::Path::new("."));
     let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
     tmp.write_all(content.as_bytes())
         .map_err(|e| e.to_string())?;
     tmp.as_file().sync_all().map_err(|e| e.to_string())?;
     #[cfg(unix)]
-    if let Ok(meta) = fs::metadata(path) {
+    if let Ok(meta) = fs::metadata(&target) {
         use std::os::unix::fs::PermissionsExt;
         let _ = tmp
             .as_file()
             .set_permissions(std::fs::Permissions::from_mode(meta.permissions().mode()));
     }
-    tmp.persist(path).map_err(|e| e.to_string())?;
+    tmp.persist(&target).map_err(|e| e.to_string())?;
+    // Durability: fsync the file but not the directory entry, and the rename
+    // can still be lost on power failure, leaving the old content behind
+    // despite a reported success. Best-effort — some platforms/FSes don't
+    // support opening a directory for sync, and that must not fail a save.
+    #[cfg(unix)]
+    if let Ok(dir_file) = fs::File::open(dir) {
+        let _ = dir_file.sync_all();
+    }
     Ok(())
+}
+
+/// `path` itself when it is not a symlink, else the file it resolves to
+/// (falling back to `path` when resolution fails, e.g. a dangling link).
+fn resolve_symlink_target(path: &std::path::Path) -> std::path::PathBuf {
+    match fs::symlink_metadata(path) {
+        Ok(md) if md.is_symlink() => fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// SHA-256 of `bytes`, hex-encoded — the same representation `file_sha256`
+/// returns, so the two are comparable.
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(bytes);
+    let digest = h.finalize();
+    let mut out = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        out.push_str(&format!("{:02x}", b));
+    }
+    out
 }
 
 /// The frontend holds every buffer with LF line breaks, because CodeMirror
@@ -107,12 +148,18 @@ fn is_crlf(bytes: &[u8]) -> bool {
 }
 
 /// `atomic_write` an LF `content`, as CRLF when the file it replaces is CRLF.
-fn write_keeping_line_endings(path: &std::path::Path, content: &str) -> Result<(), String> {
-    if fs::read(path).is_ok_and(|b| is_crlf(&b)) {
-        atomic_write(path, &content.replace('\n', "\r\n"))
+/// Returns the exact bytes persisted, so callers can hash what is now on
+/// disk without a second read — a second read races external writers and can
+/// poison the baseline that guards against clobbering them.
+fn write_keeping_line_endings(path: &std::path::Path, content: &str) -> Result<Vec<u8>, String> {
+    let crlf = fs::read(path).is_ok_and(|b| is_crlf(&b));
+    let written = if crlf {
+        content.replace('\n', "\r\n")
     } else {
-        atomic_write(path, content)
-    }
+        content.to_string()
+    };
+    atomic_write(path, &written)?;
+    Ok(written.into_bytes())
 }
 
 #[tauri::command]
@@ -120,9 +167,9 @@ pub async fn save_file(path: String, content: String) -> Result<OpenResult, Stri
     tauri::async_runtime::spawn_blocking(move || {
         let raw = PathBuf::from(&path);
         let content = to_lf(content);
-        write_keeping_line_endings(&raw, &content)?;
+        let written = write_keeping_line_endings(&raw, &content)?;
         let canonical = fs::canonicalize(&raw).unwrap_or(raw);
-        Ok(build_open_result(canonical, content))
+        Ok(build_open_result(canonical, content, sha256_hex(&written)))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -133,7 +180,13 @@ pub async fn save_file(path: String, content: String) -> Result<OpenResult, Stri
 /// "Open with…", so we forward all of them.
 #[tauri::command]
 pub fn get_cli_files() -> Vec<String> {
-    std::env::args().skip(1).collect()
+    // args_os, not args: a non-UTF-8 argv entry makes `args()` panic and
+    // would kill the whole command. A path that can't be represented as
+    // UTF-8 can't cross the IPC boundary either, so it is skipped.
+    std::env::args_os()
+        .skip(1)
+        .filter_map(|a| a.into_string().ok())
+        .collect()
 }
 
 #[tauri::command]
@@ -221,7 +274,10 @@ pub async fn save_new_file(
         let path = ensure_md_extension(PathBuf::from(&chosen), &exts);
         atomic_write(&path, &content)?;
         let canonical = fs::canonicalize(&path).unwrap_or(path);
-        Ok(Some(build_open_result(canonical, content)))
+        // atomic_write persists `content` verbatim (a save-as destination is
+        // new, so no line-ending preservation applies) — hash those bytes.
+        let sha = sha256_hex(content.as_bytes());
+        Ok(Some(build_open_result(canonical, content, sha)))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -944,16 +1000,8 @@ pub fn clear_recent_files() -> Result<(), String> {
 #[tauri::command]
 pub async fn file_sha256(path: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        use sha2::{Digest, Sha256};
         let bytes = fs::read(&path).map_err(|e| e.to_string())?;
-        let mut h = Sha256::new();
-        h.update(&bytes);
-        let digest = h.finalize();
-        let mut out = String::with_capacity(digest.len() * 2);
-        for b in digest {
-            out.push_str(&format!("{:02x}", b));
-        }
-        Ok(out)
+        Ok(sha256_hex(&bytes))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1813,6 +1861,13 @@ pub struct OpenResult {
     pub title: String,
     pub path: String,
     pub raw: String,
+    /// SHA-256 (hex) of the file's bytes on disk at the moment this result
+    /// was produced — the content read (`open_file`) or written (`save_file`,
+    /// save-as). The frontend seeds `tab.diskHash` from this instead of
+    /// re-reading the disk: a second read races external writers, and an
+    /// external edit landing between the save and the hash read would poison
+    /// the baseline that guards against silently clobbering it.
+    pub sha256: String,
 }
 
 #[cfg(test)]

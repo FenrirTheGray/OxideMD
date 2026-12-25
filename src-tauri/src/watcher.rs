@@ -6,6 +6,13 @@
 //! emitted to the webview as the `fs-changed` event carrying the path that
 //! changed.
 //!
+//! Plain files are watched twice: by themselves (to catch in-place content
+//! edits) and through their parent directory (to survive replacement). A
+//! rename-based save — ours or anyone else's — unlinks the old inode, and
+//! inotify silently kills a direct watch on the file when that happens; the
+//! parent directory's inode survives the swap, so its watch keeps reporting
+//! the new file. See `set_watch_paths`.
+//!
 //! ## Coalescing
 //!
 //! Raw `notify` fires a burst of events per change: a single editor save is
@@ -19,7 +26,7 @@
 //! from flooding the IPC channel in the first place.
 
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -70,6 +77,48 @@ fn should_emit(
     }
 }
 
+/// Plan the `(path, RecursiveMode)` registrations for `paths`.
+///
+/// Explicit paths are always registered first with `RecursiveMode::Recursive`
+/// (harmless on plain files, required for open folders). Non-directory paths
+/// then add a `NonRecursive` watch on their parent directory so the watch
+/// survives rename-based saves (atomic writes, `git`, `sed -i`, etc.) that
+/// unlink the old inode and kill a direct inotify watch on the file.
+///
+/// Registering explicit paths first guarantees that having a root-level file
+/// open alongside its containing folder never downgrades the folder's
+/// recursive watch to non-recursive. Files directly under a filesystem root
+/// (`/` or a Windows drive root) skip the parent watch so we never watch the
+/// whole root directory.
+fn plan_watches<F>(paths: &[PathBuf], is_dir: F) -> Vec<(PathBuf, RecursiveMode)>
+where
+    F: Fn(&Path) -> bool,
+{
+    let mut plan = Vec::new();
+    let mut watched_recursive: HashSet<PathBuf> = HashSet::new();
+    for path in paths {
+        if watched_recursive.insert(path.clone()) {
+            plan.push((path.clone(), RecursiveMode::Recursive));
+        }
+    }
+
+    let mut watched_non_recursive: HashSet<PathBuf> = HashSet::new();
+    for path in paths {
+        if !is_dir(path) {
+            if let Some(parent) = path.parent() {
+                if !parent.as_os_str().is_empty()
+                    && parent.parent().is_some()
+                    && !watched_recursive.contains(parent)
+                    && watched_non_recursive.insert(parent.to_path_buf())
+                {
+                    plan.push((parent.to_path_buf(), RecursiveMode::NonRecursive));
+                }
+            }
+        }
+    }
+    plan
+}
+
 /// Replace the currently-watched paths with `paths`. The previous watcher
 /// (if any) is dropped, which stops all prior watches atomically.
 ///
@@ -93,9 +142,22 @@ pub fn set_watch_paths(app: AppHandle, paths: Vec<PathBuf>) -> Result<(), String
     // background thread, so a plain HashMap behind the closure's `mut`
     // capture is enough — no extra synchronization needed).
     let mut last_emit: HashMap<PathBuf, Instant> = HashMap::new();
+    // The watched roots, re-emitted when the OS reports that it dropped
+    // events (inotify queue overflow carries `Flag::Rescan` with no paths
+    // attached). Without this, a `git checkout`/rsync storm can silently
+    // lose a whole batch of changes: the frontend has no way to know it
+    // missed anything, and no later event will re-trigger a refresh.
+    let rescan_roots: Vec<PathBuf> = paths.clone();
     let mut watcher = RecommendedWatcher::new(
         move |res: notify::Result<Event>| {
             if let Ok(event) = res {
+                if event.need_rescan() {
+                    for root in &rescan_roots {
+                        let s = root.to_string_lossy().into_owned();
+                        let _ = app_handle.emit("fs-changed", s);
+                    }
+                    return;
+                }
                 // Only forward events that actually represent a change. We
                 // skip Access events (read-only probes, cache stats) because
                 // they'd cause spurious reloads on every hover/indexer pass.
@@ -123,10 +185,11 @@ pub fn set_watch_paths(app: AppHandle, paths: Vec<PathBuf>) -> Result<(), String
     )
     .map_err(|e| e.to_string())?;
 
-    for path in &paths {
-        // Recursive is harmless on files (notify will treat a file path as a
-        // single entry) and is what we want for folders.
-        let _ = watcher.watch(path, RecursiveMode::Recursive);
+    // Watch each explicit path recursively first, then add non-recursive
+    // parent-directory watches for plain files so rename-based saves survive
+    // inode replacement without downgrading an open folder's recursive watch.
+    for (watch_path, mode) in plan_watches(&paths, Path::is_dir) {
+        let _ = watcher.watch(&watch_path, mode);
     }
 
     let mut guard = WATCHER.lock().map_err(|e| e.to_string())?;
@@ -229,5 +292,42 @@ mod tests {
             t0 + Duration::from_millis(5),
             COALESCE_WINDOW,
         ));
+    }
+
+    #[test]
+    fn plan_watches_keeps_folder_recursive_when_root_file_precedes_it() {
+        // Regression: syncWatcher() lists open tabs before the open folder
+        // root. Watching the file's parent NonRecursive first used to poison
+        // the dedup set and skip the folder's Recursive watch, breaking
+        // notifications for all subdirectories.
+        let paths = vec![PathBuf::from("/docs/readme.md"), PathBuf::from("/docs")];
+        let plan = plan_watches(&paths, |p| p == Path::new("/docs"));
+        assert_eq!(
+            plan,
+            vec![
+                (PathBuf::from("/docs/readme.md"), RecursiveMode::Recursive),
+                (PathBuf::from("/docs"), RecursiveMode::Recursive),
+            ]
+        );
+    }
+
+    #[test]
+    fn plan_watches_adds_deduped_parent_watch_for_plain_files() {
+        let paths = vec![
+            PathBuf::from("/docs/a.md"),
+            PathBuf::from("/docs/b.md"),
+            PathBuf::from("/top.md"),
+        ];
+        let plan = plan_watches(&paths, |_| false);
+        assert_eq!(
+            plan,
+            vec![
+                (PathBuf::from("/docs/a.md"), RecursiveMode::Recursive),
+                (PathBuf::from("/docs/b.md"), RecursiveMode::Recursive),
+                (PathBuf::from("/top.md"), RecursiveMode::Recursive),
+                // /docs added once (deduped); `/` skipped (filesystem root).
+                (PathBuf::from("/docs"), RecursiveMode::NonRecursive),
+            ]
+        );
     }
 }

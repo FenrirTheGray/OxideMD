@@ -7,11 +7,11 @@ G5	gate	NoLostEdits	holds	RaceExternal=TRUE	Outside writes at any instant never 
 G6	gate	WatcherStaysArmed	holds	FolderOpen=TRUE,ExtRename=TRUE	With the file's folder open, the watch survives saves and renames.
 F1	finding	NoSilentOverwrite	breaks	Reopen=TRUE	Re-opening the open file disarms the overwrite warning.
 F2	finding	NoSilentOverwrite	breaks	RaceExternal=TRUE	An outside write inside one save or open slips past the warning.
-F3	finding	NoLostEdits	breaks	RaceUser=TRUE	Typing while a reload is in flight loses the typed text.
-F4	finding	NoFalseWarning	breaks	-	The overwrite warning appears with nothing to overwrite.
+F3	finding	NoLostEdits	holds	RaceUser=TRUE	Typing while a reload is in flight keeps the typed text: reloadFile re-checks editing/dirty when the read lands and drops the stale result. (Fixed by the reloadFile re-check; was a lost-edits bug.)
+F4	finding	NoFalseWarning	holds	-	Reloading stores the sha256 open_file returned with its content, so the overwrite warning never appears with nothing to overwrite. (Fixed; was a false-warning bug.)
 F5	finding	TabNotStale	breaks	-	A clean reading-mode tab can show old content.
-F6	finding	WatcherStaysArmed	breaks	-	The file watch dies while the file is open.
-F7	finding	NoSilentOverwrite	breaks	ExtRestore=TRUE	A file put back to its earlier content is overwritten without warning.
+F6	finding	WatcherStaysArmed	holds	-	The file watch survives our own saves and outside renames: the parent directory is watched too, and an inotify overflow triggers a full rescan. (Fixed; was a dead-watch bug.)
+F7	finding	NoSilentOverwrite	holds	ExtRestore=TRUE	A file put back to its earlier content after a reload is not overwritten without warning: the reload leaves the baseline at the content the tab actually holds. (Fixed; was a silent-overwrite bug.)
 M1	mutant	NoSilentOverwrite	breaks	GuardHash=FALSE	Without the hash check in saveActiveFile.
 M2	mutant	NoLostEdits	breaks	GuardDirty=FALSE	Without the unsaved-edits guard in flushFsChanges.
 M3	mutant	NoLostEdits	breaks	GuardReload=FALSE	Without the unsaved-edits guard in reloadFile.

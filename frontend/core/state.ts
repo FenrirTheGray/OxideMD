@@ -97,11 +97,6 @@ export const state = {
   // Set in app.js init() from state.config.keybindings, re-set after the
   // Shortcuts tab saves. Dispatcher reads this on every keydown.
   bindings: Object.create(null),
-  // Timestamp (ms) of the last successful save. While this sits within
-  // the debounce window, watcher fs-change events for that path are
-  // ignored so saving doesn't immediately re-trigger a file reload.
-  lastSaveAt: 0,
-  lastSavedPath: null,
   // Last list returned by `list_recent_files` / `mark_recent_file`. The
   // welcome screen reads this on every showWelcome() so a fresh tab
   // close repaints with the up-to-date list.
