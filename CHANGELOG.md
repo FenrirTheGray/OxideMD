@@ -4,6 +4,21 @@ All notable changes to OxideMD will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [4.17.0] - 2026-12-25
+
+### Added
+
+- LaTeX math formula rendering via MathML Core: inline formulas (`$...$`), display equations (`$$...$$`), and fenced ` ```math ` code blocks render in the reading view, live preview, Print to PDF, and standalone HTML export, bundled with Latin Modern Math so equations render crisply on every platform without extra system fonts. Currency amounts (`$5 and $10`) and escaped `\$` stay plain text, and malformed or incomplete expressions fall back cleanly to their source text. In-document search matches text inside rendered formulas
+
+### Fixed
+
+- Saving a file no longer loses track of later external edits, and an automatic reload no longer causes a false "File changed on disk" warning on the next save. File watches now survive rename-based saves by watching the parent directory too, and the disk hash baseline is computed directly from the bytes read or written
+- Save suppression and draft autosave timers are tracked per file instead of sharing one slot across tabs, and async reload, tab-close, and draft-recovery flows re-check tab state across prompts and IPC awaits
+- Atomic file writes follow symlinks instead of replacing them, fsync the parent directory on Unix, and config writes use unique temporary files
+- Explicit `{#id}` heading attributes are restricted to safe characters, dangerous link schemes smuggled with tabs or newlines (such as `java&#9;script:`) are neutralized, duplicate footnote definitions render only once, and updater version strings are escaped before rendering
+- Inline formatting toggles refuse to unwrap outer delimiters that belong to separate spans (such as `*a* and *b*`), table row parsing preserves escaped trailing pipes (`\|`), formatting an empty or whitespace-only document leaves it empty, and reopening a context menu from inside an open menu preserves the original focus target
+- Non-UTF-8 command-line arguments no longer crash startup or CLI file handling
+
 ## [4.16.0] - 2026-11-27
 
 ### Added
