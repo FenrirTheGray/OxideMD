@@ -82,7 +82,8 @@ fn render_with(source: &str, base_dir: Option<&Path>, preserve_line_breaks: bool
         | Options::ENABLE_SMART_PUNCTUATION
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_HEADING_ATTRIBUTES;
+        | Options::ENABLE_HEADING_ATTRIBUTES
+        | Options::ENABLE_MATH;
 
     let parser = Parser::new_ext(source, options);
 
@@ -300,6 +301,13 @@ fn render_with(source: &str, base_dir: Option<&Path>, preserve_line_breaks: bool
             }
             Event::End(TagEnd::CodeBlock) => {
                 in_code_block = false;
+                if code_lang.trim().eq_ignore_ascii_case("math") {
+                    let dl = data_line(block_depth, code_src_line);
+                    html.push_str(&crate::math::render_display_block(&code_buf, &dl));
+                    code_buf.clear();
+                    code_lang.clear();
+                    continue;
+                }
                 let highlighted = if code_lang.is_empty() {
                     html_escape(&code_buf)
                 } else {
@@ -559,6 +567,28 @@ fn render_with(source: &str, base_dir: Option<&Path>, preserve_line_breaks: bool
                 }
                 if in_table_cell {
                     cell_text_buf.push_str(&code);
+                }
+            }
+
+            Event::InlineMath(tex) if in_image.is_some() => image_alt_buf.push_str(&tex),
+            Event::InlineMath(tex) => {
+                html.push_str(&crate::math::render_inline(&tex));
+                if current_heading.is_some() {
+                    heading_slug_buf.push_str(&tex);
+                }
+                if in_table_cell {
+                    cell_text_buf.push_str(&tex);
+                }
+            }
+
+            Event::DisplayMath(tex) if in_image.is_some() => image_alt_buf.push_str(&tex),
+            Event::DisplayMath(tex) => {
+                html.push_str(&crate::math::render_display_inline(&tex));
+                if current_heading.is_some() {
+                    heading_slug_buf.push_str(&tex);
+                }
+                if in_table_cell {
+                    cell_text_buf.push_str(&tex);
                 }
             }
 
@@ -1758,5 +1788,80 @@ mod tests {
             out.contains("href=\"https://example.com\""),
             "angle-bracket autolink not rendered as a link: {out}"
         );
+    }
+
+    #[test]
+    fn render_inline_math_in_table_issue_one() {
+        let md = "\
+| Formula |
+| --- |
+| $f(n) = h(n)$ |
+| $f(n) = g(n)$ |
+| $f(n) = g(n) + h(n)$ |
+| $f(n) = g(n) + W \\cdot h(n), \\quad (W > 1)$ |
+";
+        let out = render(md, None);
+        assert_eq!(out.matches("<math display=\"inline\">").count(), 4, "{out}");
+        assert!(!out.contains("md-math-error"), "{out}");
+        assert!(!out.contains("$f(n)"), "raw dollar syntax leaked: {out}");
+    }
+
+    #[test]
+    fn render_display_math_single_and_multiline() {
+        let single = render("$$E = mc^2$$\n", None);
+        assert!(
+            single.contains("<p data-source-line=\"1\"><span class=\"md-math md-math-display\"><math display=\"block\">"),
+            "{single}"
+        );
+        // Never emit a block <div> inside <p> (HTML5 would implicitly close <p>).
+        assert!(!single.contains("<div"), "{single}");
+
+        let multi = render("$$\n\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}\n$$\n", None);
+        assert!(multi.contains("<math display=\"block\">"), "{multi}");
+        assert!(!multi.contains("md-math-error"), "{multi}");
+    }
+
+    #[test]
+    fn render_fenced_math_block_renders_math_while_latex_stays_code() {
+        let math_fence = render("```math\nE = mc^2\n```\n", None);
+        assert!(
+            math_fence.contains("<div class=\"md-math md-math-display\" data-source-line=\"1\"><math display=\"block\">"),
+            "{math_fence}"
+        );
+        assert!(!math_fence.contains("class=\"codeblock\""), "{math_fence}");
+
+        let latex_fence = render("```latex\nE = mc^2\n```\n", None);
+        assert!(latex_fence.contains("class=\"codeblock\""), "{latex_fence}");
+        assert!(!latex_fence.contains("<math"), "{latex_fence}");
+    }
+
+    #[test]
+    fn render_currency_and_escaped_dollars_are_not_math() {
+        let out = render("It costs $5 and $10, or $5.00, and \\$a + b\\$.\n", None);
+        assert!(!out.contains("<math"), "currency triggered math: {out}");
+        assert!(out.contains("$5 and $10"), "{out}");
+        assert!(out.contains("$a + b$"), "{out}");
+    }
+
+    #[test]
+    fn render_math_in_heading_and_image_alt() {
+        let heading = render("# Energy $E = mc^2$\n", None);
+        assert!(heading.contains("<h1 id=\"energy-e-mc-2\""), "{heading}");
+        assert!(heading.contains("<math display=\"inline\">"), "{heading}");
+
+        let img = render("![$a + b$](pic.png)\n", None);
+        assert!(img.contains("alt=\"a + b\""), "{img}");
+        assert!(!img.contains("<math"), "math tag leaked into alt: {img}");
+    }
+
+    #[test]
+    fn render_math_invalid_and_hostile_input_stays_safe() {
+        let out = render(
+            "$\\bad</mtext></merror><img src=x onerror=alert(1)>$\n",
+            None,
+        );
+        assert!(out.contains("md-math-error"), "{out}");
+        assert!(!out.contains("<img"), "XSS leaked: {out}");
+        assert!(!out.contains("<merror"), "merror leaked: {out}");
     }
 }

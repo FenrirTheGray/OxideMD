@@ -1294,13 +1294,38 @@ const EXPORT_HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
   .hl-entity.hl-name.hl-function, .hl-support.hl-function, .hl-meta.hl-function-call .hl-variable.hl-function { color: #3363cf; }
   .hl-entity.hl-name.hl-type, .hl-entity.hl-name.hl-class, .hl-support.hl-type, .hl-support.hl-class, .hl-entity.hl-other.hl-inherited-class { color: #865b00; }
   .hl-variable.hl-parameter, .hl-entity.hl-name.hl-tag, .hl-markup.hl-heading { color: #c0392b; }
+  math { font-family: "Latin Modern Math", "STIX Two Math", "Cambria Math", math; font-size: 1.05em; }
+  .md-math-display { display: block; text-align: center; overflow-x: auto; margin: 0.9em 0; padding: 0.25em 0; }
+  .md-math-error { font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; font-size: 0.88em; color: #666; background: #f3f3f3; border: 1px dashed #d0d0d0; border-radius: 4px; padding: 0.1em 0.35em; }
+  .md-math-display.md-math-error { text-align: left; padding: 0.6em 1em; }
+  mtd { padding-left: 0; padding-right: 0; }
+  mo.small { font-size: 70%; }
+  mtable { border-color: currentColor; border-spacing: 0; border-collapse: collapse; }
+  mtr:last-child > mtd:empty:only-child, mtr:last-child:has(> mtd:empty)::after { display: none; }
+  mtable.menv-alignlike > mtr > mtd:nth-child(odd), mtable.menv-cells-right > mtr > mtd, mtable.menv-multline > mtr > mtd:last-child, mtd.cell-right { text-align: right; text-align: -webkit-right; }
+  mtable.menv-alignlike > mtr > mtd:nth-child(even), mtable.menv-cells-left > mtr > mtd, mtable.menv-multline > mtr > mtd:first-child, mtd.cell-left { text-align: left; }
+  mtable.menv-multline > mtr > mtd { width: 100%; }
+  mtable.menv-align > mtr > mtd:nth-child(2n + 3) { padding-left: 1em; }
+  mtable.menv-cases > mtr > mtd:first-child { padding-right: 1em; }
+  mtable.menv-arraylike > mtr > mtd { padding-left: 0.4em; padding-right: 0.4em; }
+  mtable.menv-matrix > mtr > mtd:first-child { padding-left: 0; }
+  mtable.menv-matrix > mtr > mtd:last-child { padding-right: 0; }
+  mo.mop-negated { background: linear-gradient(to top left, transparent 0%, transparent calc(50% - 0.8px), currentColor 50%, transparent calc(50% + 0.8px), transparent 100%); }
+  mtd.menv-left-solid { border-left: 0.06em solid; }
+  mtd.menv-right-solid { border-right: 0.06em solid; }
+  mtd.menv-left-dashed { border-left: 0.06em dashed; }
+  mtd.menv-right-dashed { border-right: 0.06em dashed; }
+  mtr.menv-hline { border-top: 0.06em solid; }
+  mtr.menv-hdashline { border-top: 0.06em dashed; }
+  mtr.menv-hline > mtd.menv-nonumber:only-child, mtr.menv-hdashline:empty > mtd.menv-nonumber:only-child { padding-top: 0.1em; padding-bottom: 0; }
+  mtd.menv-border-only:empty { width: 0.1em; padding: 0; margin: 0; }
   @media print {
     body { max-width: none; margin: 0; padding: 0; color: #000; }
     a { color: #000; text-decoration: underline; }
-    pre, blockquote, table { page-break-inside: avoid; }
+    pre, blockquote, table, .md-math-display { page-break-inside: avoid; }
     /* No horizontal scrollbar on paper — let wide tables wrap instead of
        losing their right-hand columns. */
-    .table-wrap { overflow-x: visible; }
+    .table-wrap, .md-math-display { overflow-x: visible; }
     th.nowrap, td.nowrap { white-space: normal; }
   }
 </style>

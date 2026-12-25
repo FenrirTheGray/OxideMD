@@ -575,3 +575,161 @@ body.print-friendly .md-rendered {
   border-color: var(--accent);
 }
 
+/* ── Math formulas (MathML Core via pulldown-latex) ────────────────── */
+/* Latin Modern Math ships as a woff2 font so Linux/Windows/macOS all get
+   consistent Computer Modern math glyphs and an OpenType MATH table for
+   stretchy delimiters/radicals even when no system math font is installed.
+   Skip `local(...)`: on WebKitGTK/fontconfig a missing local family resolves
+   to the default sans font instead of falling through to the `url(...)`
+   source, which loses both serif italics and stretchy MATH table glyphs.
+   Browsers only fetch the woff2 when a document contains a <math> element. */
+@font-face {
+  font-family: "OxideMD-Math";
+  src: url("../fonts/latinmodern-math.woff2") format("woff2");
+  font-display: block;
+}
+
+.md-rendered math {
+  font-family: "OxideMD-Math", math;
+  font-size: 1.08em;
+}
+
+.md-rendered .md-math-inline {
+  white-space: nowrap;
+}
+
+.md-rendered .md-math-display {
+  display: block;
+  text-align: center;
+  overflow-x: auto;
+  margin: 0.9em 0;
+  padding: 0.25em 0;
+}
+
+.md-rendered .md-math-error {
+  font-family: monospace, monospace;
+  font-size: 0.88em;
+  color: var(--fg-muted);
+  background: var(--code-bg, var(--bg-code));
+  border: 1px dashed var(--border);
+  border-radius: 4px;
+  padding: 0.1em 0.35em;
+  white-space: normal;
+}
+
+.md-rendered .md-math-display.md-math-error {
+  text-align: left;
+  padding: 0.6em 1em;
+}
+
+.md-rendered .md-math-display.md-math-error pre {
+  margin: 0;
+  padding: 0;
+  background: none;
+  border: none;
+  box-shadow: none;
+}
+
+/* pulldown-latex MathML Core environment and matrix layout rules,
+   adapted to inherit theme foreground color via currentColor. */
+.md-rendered mtd {
+  padding-left: 0;
+  padding-right: 0;
+}
+
+.md-rendered mo.small {
+  font-size: 70%;
+}
+
+.md-rendered mtable {
+  border-color: currentColor;
+  border-spacing: 0;
+  border-collapse: collapse;
+}
+
+.md-rendered mtr:last-child > mtd:empty:only-child,
+.md-rendered mtr:last-child:has(> mtd:empty)::after {
+  display: none;
+}
+
+.md-rendered mtable.menv-alignlike > mtr > mtd:nth-child(odd),
+.md-rendered mtable.menv-cells-right > mtr > mtd,
+.md-rendered mtable.menv-multline > mtr > mtd:last-child,
+.md-rendered mtd.cell-right {
+  text-align: right;
+  text-align: -webkit-right;
+}
+
+.md-rendered mtable.menv-alignlike > mtr > mtd:nth-child(even),
+.md-rendered mtable.menv-cells-left > mtr > mtd,
+.md-rendered mtable.menv-multline > mtr > mtd:first-child,
+.md-rendered mtd.cell-left {
+  text-align: left;
+}
+
+.md-rendered mtable.menv-multline > mtr > mtd {
+  width: 100%;
+}
+
+.md-rendered mtable.menv-align > mtr > mtd:nth-child(2n + 3) {
+  padding-left: 1em;
+}
+
+.md-rendered mtable.menv-cases > mtr > mtd:first-child {
+  padding-right: 1em;
+}
+
+.md-rendered mtable.menv-arraylike > mtr > mtd {
+  padding-left: 0.4em;
+  padding-right: 0.4em;
+}
+
+.md-rendered mtable.menv-matrix > mtr > mtd:first-child {
+  padding-left: 0;
+}
+
+.md-rendered mtable.menv-matrix > mtr > mtd:last-child {
+  padding-right: 0;
+}
+
+.md-rendered mtable.menv-with-eqn > mtr:not(:has(> mtd.menv-nonumber)) {
+  counter-increment: eq-number;
+}
+
+.md-rendered mtable.menv-with-eqn > mtr:not(:has(> mtd.menv-nonumber))::after {
+  position: absolute;
+  right: 0;
+  padding: 0 0.4em;
+  content: "(" counter(eq-number) ")";
+}
+
+.md-rendered mo.mop-negated {
+  background: linear-gradient(
+    to top left,
+    transparent 0%,
+    transparent calc(50% - 0.8px),
+    currentColor 50%,
+    transparent calc(50% + 0.8px),
+    transparent 100%
+  );
+}
+
+.md-rendered mtd.menv-left-solid { border-left: 0.06em solid; }
+.md-rendered mtd.menv-right-solid { border-right: 0.06em solid; }
+.md-rendered mtd.menv-left-dashed { border-left: 0.06em dashed; }
+.md-rendered mtd.menv-right-dashed { border-right: 0.06em dashed; }
+.md-rendered mtr.menv-hline { border-top: 0.06em solid; }
+.md-rendered mtr.menv-hdashline { border-top: 0.06em dashed; }
+
+.md-rendered mtr.menv-hline > mtd.menv-nonumber:only-child,
+.md-rendered mtr.menv-hdashline:empty > mtd.menv-nonumber:only-child {
+  padding-top: 0.1em;
+  padding-bottom: 0;
+}
+
+.md-rendered mtd.menv-border-only:empty {
+  width: 0.1em;
+  padding: 0;
+  margin: 0;
+}
+

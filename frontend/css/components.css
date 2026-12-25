@@ -390,14 +390,16 @@
   #print-root blockquote,
   #print-root table,
   #print-root img,
-  #print-root tr {
+  #print-root tr,
+  #print-root .md-math-display {
     break-inside: avoid;
   }
 
   /* Paper has no horizontal scrollbar: a table too wide for the page would
      simply lose its right-hand columns. Give both the on-screen nowrap and
      the scroll wrapper back their wrapping behavior so the PDF fits. */
-  #print-root .table-wrap {
+  #print-root .table-wrap,
+  #print-root .md-math-display {
     overflow-x: visible;
   }
   #print-root th.nowrap,

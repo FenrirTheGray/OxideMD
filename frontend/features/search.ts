@@ -59,13 +59,21 @@ export function refreshSearch() {
   runSearch((searchInput as HTMLInputElement).value, false);
 }
 
-// Inline elements stay joined so a phrase can span `**bold**` or highlighted
-// code; any other element starts a new block, which a "\n" keeps apart.
+// Inline elements stay joined so a phrase can span `**bold**`, highlighted
+// code, or inline MathML formulas; any other element starts a new block,
+// which a "\n" keeps apart.
+const MATHML_NS = 'http://www.w3.org/1998/Math/MathML';
 const INLINE_TAGS = new Set(['A', 'ABBR', 'B', 'BDI', 'BDO', 'CITE', 'CODE', 'DEL', 'DFN', 'EM', 'I',
   'INS', 'KBD', 'MARK', 'Q', 'S', 'SAMP', 'SMALL', 'SPAN', 'STRONG', 'SUB', 'SUP', 'U', 'VAR']);
+function isInlineEl(e: Element) {
+  if (e.namespaceURI === MATHML_NS) {
+    return !(e.localName === 'math' && e.getAttribute('display') === 'block');
+  }
+  return INLINE_TAGS.has(e.tagName) && !e.classList.contains('md-math-display');
+}
 function blockOf(n: Node) {
   let e = n.parentElement;
-  while (e && e !== contentEl && INLINE_TAGS.has(e.tagName)) e = e.parentElement;
+  while (e && e !== contentEl && isInlineEl(e)) e = e.parentElement;
   return e;
 }
 
