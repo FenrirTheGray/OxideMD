@@ -54,9 +54,13 @@ function wireFallbackButton() {
 async function installUpdate(version) {
   const el = document.getElementById("update-status");
   el.className = "update-status available";
+  // The version comes from the updater endpoint's JSON — escape it like the
+  // error path below does; it is interpolated into markup here and in the
+  // status templates below.
+  const safeVersion = escapeHtml(String(version));
   el.innerHTML = `
     ${UPDATE_ICON_AVAILABLE}
-    <span class="update-message">Installing <span class="update-version">v${version}</span>… <span class="update-progress-text">starting</span></span>
+    <span class="update-message">Installing <span class="update-version">v${safeVersion}</span>… <span class="update-progress-text">starting</span></span>
     <div class="update-progress-bar" aria-hidden="true"><div class="update-progress-fill"></div></div>
   `;
   const progressText = el.querySelector(".update-progress-text") as HTMLElement;
@@ -92,7 +96,7 @@ async function installUpdate(version) {
         "available",
         `
         ${UPDATE_ICON_AVAILABLE}
-        <span class="update-message">In-app update isn't available for this install. Download <span class="update-version">v${version}</span> from the releases page and reinstall.</span>
+        <span class="update-message">In-app update isn't available for this install. Download <span class="update-version">v${escapeHtml(String(version))}</span> from the releases page and reinstall.</span>
         <button type="button" class="update-download">Open releases</button>
       `,
       );
@@ -126,7 +130,7 @@ export async function checkForUpdates() {
         "available",
         `
         ${UPDATE_ICON_AVAILABLE}
-        <span class="update-message">Update available: <span class="update-version">v${result.version}</span></span>
+        <span class="update-message">Update available: <span class="update-version">v${escapeHtml(String(result.version))}</span></span>
         <button type="button" class="update-download">Install</button>
       `,
       );

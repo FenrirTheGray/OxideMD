@@ -162,6 +162,14 @@ fn render_with(source: &str, base_dir: Option<&Path>, preserve_line_breaks: bool
     // While inside a definition: (its number, the `html` offset its body
     // started at).
     let mut footnote_def: Option<(usize, usize)> = None;
+    // Labels that already have a definition, and whether the definition
+    // currently being rendered is a duplicate of one. A second definition
+    // of the same label would emit a second element with the same
+    // `id="fnN"` — invalid HTML, and the duplicate unreachable. Definitions
+    // are keyed by label and the first one wins, so duplicates are rendered
+    // and then dropped at their End.
+    let mut footnote_def_seen: HashSet<String> = HashSet::new();
+    let mut footnote_def_duplicate = false;
     // The document's own HTML (see raw_html.rs). A block of it arrives one
     // line per event, so it is collected and filtered whole: a tag may span
     // lines. `open_html` is the inline elements it has opened and not closed.
@@ -204,7 +212,20 @@ fn render_with(source: &str, base_dir: Option<&Path>, preserve_line_breaks: bool
                 heading_src_line = line_of(range.start);
                 // An explicit `{#id}` attribute, when present, becomes the
                 // heading's `id` instead of the auto-generated slug.
-                heading_explicit_id = id.map(|s| s.to_string());
+                //
+                // Security: pulldown-cmark's `{#id}` accepts any character
+                // except whitespace and `}` — including `"` — and the value
+                // is interpolated into the tag below. Unfiltered, a `"`
+                // would break out of the attribute and inject a live one
+                // (e.g. `{#a"onmouseover="alert(1)}`). Keep only HTML-safe
+                // id characters; if nothing survives, fall back to the slug.
+                heading_explicit_id = id.and_then(|s| {
+                    let safe: String = s
+                        .chars()
+                        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                        .collect();
+                    if safe.is_empty() { None } else { Some(safe) }
+                });
             }
             Event::End(TagEnd::Heading(level)) => {
                 let tag = match level {
@@ -351,6 +372,9 @@ fn render_with(source: &str, base_dir: Option<&Path>, preserve_line_breaks: bool
             // we record where it starts so the matching End can `split_off`
             // the rendered body and divert it into the footnotes section.
             Event::Start(Tag::FootnoteDefinition(label)) => {
+                // A second definition of the same label is recorded but its
+                // body is dropped at End — see `footnote_def_seen`.
+                footnote_def_duplicate = !footnote_def_seen.insert(label.to_string());
                 let next = footnote_numbers.len() + 1;
                 let num = *footnote_numbers.entry(label.to_string()).or_insert(next);
                 footnote_def = Some((num, html.len()));
@@ -361,8 +385,11 @@ fn render_with(source: &str, base_dir: Option<&Path>, preserve_line_breaks: bool
             Event::End(TagEnd::FootnoteDefinition) => {
                 if let Some((num, start)) = footnote_def.take() {
                     let body = html.split_off(start);
-                    footnote_defs.push((num, body));
+                    if !footnote_def_duplicate {
+                        footnote_defs.push((num, body));
+                    }
                 }
+                footnote_def_duplicate = false;
                 block_depth = block_depth.saturating_sub(1);
             }
             Event::FootnoteReference(label) => {
@@ -785,7 +812,17 @@ fn image_version(path: &str) -> String {
 /// ignores leading whitespace/control chars before the scheme, so the
 /// gate matches on a trimmed, lowercased probe rather than naively.
 fn is_dangerous_link_scheme(href: &str) -> bool {
-    let probe = href.trim_start_matches(|c: char| c.is_ascii_whitespace() || c.is_control());
+    // Browsers strip tab/newline/CR from anywhere in a URL before parsing
+    // the scheme, and pulldown-cmark decodes HTML entities in link
+    // destinations — so `java&#9;script:` arrives here as a literal
+    // `java<TAB>script:`. Strip those characters first (the same filter
+    // raw_html.rs's safe_url applies) so the gate sees what a browser
+    // would actually navigate to.
+    let cleaned: String = href
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    let probe = cleaned.trim_start_matches(|c: char| c.is_ascii_whitespace() || c.is_control());
     let lower = probe.to_ascii_lowercase();
     lower.starts_with("javascript:") || lower.starts_with("vbscript:") || lower.starts_with("data:")
 }
@@ -928,6 +965,27 @@ mod tests {
             assert!(
                 out.contains("md-link-blocked") && !out.contains(" href="),
                 "scheme variant not neutralized: {href:?} -> {out}"
+            );
+        }
+    }
+
+    #[test]
+    fn render_link_neutralizes_scheme_smuggled_with_control_chars() {
+        // Browsers strip tab/newline/CR from anywhere in a URL, and
+        // pulldown-cmark decodes HTML entities in destinations — so
+        // `java&#9;script:` arrives as a literal control char inside the
+        // scheme. The gate must see what the browser would navigate to.
+        for href in [
+            "java&#9;script:alert(1)",
+            "java&#10;script:alert(1)",
+            "java&#13;script:alert(1)",
+            "jav&#9;a&#10;script:alert(1)",
+        ] {
+            let md = format!("[x]({href})");
+            let out = render(&md, None);
+            assert!(
+                out.contains("md-link-blocked") && !out.contains(" href="),
+                "control-char scheme not neutralized: {href:?} -> {out}"
             );
         }
     }
@@ -1581,6 +1639,33 @@ mod tests {
     }
 
     #[test]
+    fn render_duplicate_footnote_definition_renders_once() {
+        // Two definitions of the same label would otherwise emit two
+        // elements with id="fn1" — invalid HTML, and the second definition
+        // silently unreachable. The first definition wins; the duplicate is
+        // dropped entirely.
+        let out = render("Text[^a].\n\n[^a]: First.\n\n[^a]: Second.\n", None);
+        assert_eq!(
+            out.matches("id=\"fn1\"").count(),
+            1,
+            "duplicate fn id: {out}"
+        );
+        assert!(out.contains("First."), "first definition lost: {out}");
+        assert!(
+            !out.contains("Second."),
+            "duplicate definition leaked: {out}"
+        );
+        // A reference after the duplicate still resolves to the one number.
+        let out = render("[^a] and [^a] again.\n\n[^a]: Only.\n", None);
+        assert_eq!(
+            out.matches("id=\"fn1\"").count(),
+            1,
+            "duplicate fn id: {out}"
+        );
+        assert!(out.contains("Only."), "definition lost: {out}");
+    }
+
+    #[test]
     fn render_heading_explicit_id_overrides_slug() {
         let out = render("# Hello World {#custom}\n", None);
         // The explicit `{#id}` wins over the auto-generated slug.
@@ -1608,6 +1693,36 @@ mod tests {
             out.contains("<h1 id=\"custom-1\""),
             "collision not disambiguated: {out}"
         );
+    }
+
+    #[test]
+    fn render_heading_explicit_id_cannot_break_out_of_the_attribute() {
+        // pulldown-cmark's `{#id}` accepts `"` and other attribute-breaking
+        // characters. Interpolated raw they would inject a live attribute
+        // (full script execution in the webview / exported file). Only
+        // [A-Za-z0-9_-] may survive; everything else is filtered out, and a
+        // wholly-invalid id falls back to the auto slug.
+        let out = render("# Hi {#a\"onmouseover=\"alert(1)}\n", None);
+        // No attribute breakout: the quotes/equals that would open a second
+        // attribute are gone, so nothing lands outside the id value.
+        assert!(
+            !out.contains("onmouseover=\""),
+            "attribute breakout leaked: {out}"
+        );
+        assert!(!out.contains("alert(1)"), "injected payload leaked: {out}");
+        assert!(
+            out.contains("<h1 id=\"aonmouseoveralert1\""),
+            "filtered id: {out}"
+        );
+
+        // Unquoted-attribute variant, and a quote-only id falling back to slug.
+        let out = render("# Hi {#a\"onclick=alert(1)}\n", None);
+        assert!(
+            !out.contains("onclick="),
+            "attribute breakout leaked: {out}"
+        );
+        let out = render("# Hi {#\"}\n", None);
+        assert!(out.contains("<h1 id=\"hi\""), "slug fallback: {out}");
     }
 
     #[test]
